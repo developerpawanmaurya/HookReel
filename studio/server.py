@@ -380,7 +380,8 @@ def legal_page(request: Request):
     import html as _h
     page = request.url.path.strip("/")
     title, desc = LEGAL[page]
-    contact = config.CONTACT_EMAIL
+    from . import site as _site
+    contact = _site.get()["contact_email"]
     who = (f'<a href="mailto:{_h.escape(contact)}">{_h.escape(contact)}</a>' if contact
            else "the contact details on our website")
     name = _h.escape(config.LEGAL_NAME or "HookReel")
@@ -1451,6 +1452,23 @@ def storage_get(request: Request):
     _admin(request)
     return dict(storage.info(_on_this_computer(request)), backup=upkeep.backup_status(),
                 keep_source_days=accounts.settings()["keep_source_days"])
+
+
+@app.get("/api/site")
+def site_get(request: Request):
+    from . import site as _site
+    _admin(request)
+    return _site.get()
+
+
+@app.put("/api/site")
+def site_put(request: Request, body: dict = Body(...)):
+    from . import site as _site
+    _admin(request)
+    try:
+        return _site.save(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/storage/tidy")

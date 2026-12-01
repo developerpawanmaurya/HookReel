@@ -2146,7 +2146,7 @@ async function drawSettings() {
           <button class="btn danger" data-act="delaccount">${ic("trash")}Delete my account</button></section>`;
     }
     if (tab === "storage") {
-      const s = S.stor = await api("/api/storage");
+      const s = S.stor = await api("/api/storage"), site = await api("/api/site").catch(() => ({}));
       const usedPct = s.total_gb ? Math.min(100, Math.max(1, 100 * (s.total_gb - s.free_gb) / s.total_gb)) : 0;
       const gb = n => `${Number(n).toLocaleString(undefined, {maximumFractionDigits: 1})} GB`;
       body.innerHTML = `<section class="set-sec"><h2>Storage</h2><p class="help">Everything HookReel keeps is in one folder: your videos, clips, recordings, creators and settings. You can open it, back it up, or move it to a drive with more room.</p>
@@ -2164,6 +2164,9 @@ async function drawSettings() {
         <section class="set-sec"><h2>Old recordings</h2><p class="help">The full video or stream a clip was cut from takes far more room than the clips. HookReel deletes those recordings by itself once they are this old and nothing is waiting to post from them. The clips stay. A clip from a link can still be re-trimmed later (the part is fetched again); one from a finished live stream or an upload can't.</p>
           <div class="fields"><label class="f">Keep recordings for (days)<input data-s="keep_source_days" type="number" min="1" max="365" value="${s.keep_source_days}"></label></div>
           <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="stortidy">${ic("trash")}Free space now</button></div></section>
+        <section class="set-sec"><h2>Contact email</h2><p class="help">Shown on the <a class="lnk" href="/privacy" target="_blank">privacy policy</a> and <a class="lnk" href="/terms" target="_blank">terms</a> as the place to reach you. Google's YouTube API review needs one.</p>
+          <div class="fields"><label class="f">Email<input id="site_email" type="email" value="${esc(site.contact_email || "")}" placeholder="you@example.com"></label></div>
+          <div class="row"><button class="btn primary" data-act="sitesave">Save</button></div></section>
         <section class="set-sec"><h2>Backups</h2>${s.backup && s.backup.at
             ? `<p class="help">Every night the server saves a copy of the database and of HookReel's settings, accounts, creators and post history (not the videos), and keeps the last 7 nights in <code>/opt/hookreel/backups</code> on the server.</p>
                <div class="ai-state">${s.backup.state === "done" ? `<span class="pill ok">${ic("check")}Last backup ${esc(when(s.backup.at))}</span>` : `<span class="pill bad">Last backup failed ${esc(when(s.backup.at))}</span>`}<span class="sub">${esc(s.backup.kept || 0)} kept, ${esc(s.backup.size || "")} in all</span></div>`
@@ -2600,6 +2603,7 @@ document.addEventListener("click", async e => {
     }
     if (a === "accresume") { await api(`/api/accounts/${d.id}/resume`, {method:"POST"}); toast("Posting resumed. Waiting clips go out one by one.", "ok"); await tick(); return drawSettings(); }
     if (a === "settz") { e.preventDefault(); const i = $('[data-s="timezone"]'); if (i) i.value = d.z; return; }
+    if (a === "sitesave") { await send("/api/site", {contact_email: $("#site_email").value}, "PUT"); toast("Saved. The legal pages show it now.", "ok"); return; }
     if (a === "stortidy") {
       if (!await ask("Free space now?", "Deletes the recordings of videos and streams older than a day that have nothing waiting to post. The clips stay.", "Free space")) return;
       const r = await api("/api/storage/tidy", {method:"POST"});
