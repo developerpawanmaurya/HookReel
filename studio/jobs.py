@@ -399,7 +399,10 @@ def request_render(jid, cid, changes: dict):
     for k in ("hook", "title", "description", "style", "layout"):
         if k in changes:
             new[k] = str(changes[k])[:{"hook": 90, "title": 100, "description": 2000}.get(k, 20)]
-    if "title" in changes and "hook" not in changes and brain.heading(new["title"]):
+    # A page from before the editor lost its "Big text" box still sends the old hook with every save: a changed
+    # title wins over a hook that came back unchanged.
+    same_hook = "hook" not in changes or (new["title"] != clip.get("title") and new.get("hook") == clip.get("hook"))
+    if "title" in changes and same_hook and brain.heading(new["title"]):
         new["hook"] = brain.heading(new["title"])     # a new title shows on the video too
     if new.get("style") not in render.STYLES:
         new["style"] = DEFAULTS["style"]

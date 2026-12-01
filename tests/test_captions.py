@@ -101,6 +101,13 @@ def main(data):
             ass = encode.call_args.args[-1]
             check("the renderer honors captions off even when it receives spoken words",
                   not has_dialogue(ass, "Cap") and has_dialogue(ass, "Hook", "KEEP THE HOOK"))
+
+            response = server.rerender(job["id"], clip["id"], {"title": "A Better Title 😳", "hook": "KEEP THE HOOK"})
+            check("a new title becomes the heading even when an older page sends the old big text back",
+                  response["clips"][0]["hook"] == "A Better Title")
+            jobs.render_one(job, clip, WORDS)
+            response =server.rerender(job["id"], clip["id"], {"title": "A Better Title 😳", "hook": "MY OWN WORDS"})
+            check("big text typed on purpose is kept", response["clips"][0]["hook"] == "MY OWN WORDS")
     finally:
         db.engine.dispose()
 
