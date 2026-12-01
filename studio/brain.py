@@ -22,6 +22,7 @@ SCHEMA = {
             "category": {"type": "STRING"},
             "hook": {"type": "STRING"},
             "title": {"type": "STRING"},
+            "title_b": {"type": "STRING"},
             "description": {"type": "STRING"},
             "hashtags": {"type": "ARRAY", "items": {"type": "STRING"}},
             "highlight_words": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -66,6 +67,8 @@ Rules:
   * At most one or two words in CAPS for punch, and at most one emoji, at the end. No hashtags in the title.
   * Good: "CarryMinati Lands the Cleanest Headshot in GTA 6 😳", "IShowSpeed Was NOT Ready for This GTA 6 Glitch".
     Bad: "GTA 6 Car Handling Delivers Hollywood-Style Slides" (reads like a review), "Loud moment", "Funny clip".
+- title_b: a second title for the same clip, from a different angle (another emotion, another detail of the moment),
+  following the same rules. It is tried if the first one doesn't get views.
 - description: two or three short lines, written for the post:
   * Line 1: the hook as a sentence of at most 90 characters (it is all most people read).
   * Line 2: what happens, naming the streamer and the game, in plain words.
@@ -146,6 +149,7 @@ def _tidy(c, s, e, game=None):
         "category": cat if cat in CATEGORIES else "other",
         "hook": heading(roman.to_roman(_text(c.get("title"), 100))) or roman.to_roman(_text(c.get("hook"), 60)).upper(),
         "title": roman.to_roman(_text(c.get("title"), 100)),
+        "title_b": roman.to_roman(_text(c.get("title_b"), 100)),
         "description": roman.to_roman(_text(c.get("description"), 300)),
         "hashtags": [t for t in tags if t][:8],
         "highlight_words": [roman.to_roman(_text(h, 30)) for h in words][:8],

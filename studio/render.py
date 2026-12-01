@@ -288,18 +288,46 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     # break the filter syntax).
     work = Path(tempfile.mkdtemp(prefix="pk"))
     try:
-        return _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, face=face)
+        return _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, face=face, punch=clip.get("punch", True))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, face=None) -> dict:
+PUNCH_ZOOM = 0.12      # the first frames start this much zoomed in and settle in this many seconds:
+PUNCH_SECONDS = 0.45   # movement in the first second is what stops a thumb on Shorts and Reels
+BAR = {"h": 12, "color": "0xF52955@0.95"}
+
+
+def _punch(dur: float) -> str:
+    """A quick zoom-out over the first half second, and a thin bar along the bottom that fills as the clip plays
+    (people stay longer when they can see how much is left)."""
+    return (f",scale=w='trunc(iw*(1+{PUNCH_ZOOM}*max(0\\,1-t/{PUNCH_SECONDS}))/2)*2':h=-2:eval=frame,crop={W}:{H}[vz];"
+            f"color=c={BAR['color']}:s={W}x{BAR['h']}:r=30[bar];"
+            f"[vz][bar]overlay=x='-w+w*min(1\\,t/{max(dur, 0.1):.2f})':y=H-h:shortest=1")
+
+
+def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, face=None,
+               punch: bool = True) -> dict:
+    try:
+        return _render_once(work, src, out_dir, name, start, end, layout, fg_h, ass, face, punch)
+    except RuntimeError:
+        if not punch:
+            raise
+        # an older ffmpeg without per-frame scaling: the clip without the opening zoom is better than no clip
+        for f in work.iterdir():
+            if f.is_file():
+                f.unlink()
+        shutil.rmtree(work / "f", ignore_errors=True)
+        return _render_once(work, src, out_dir, name, start, end, layout, fg_h, ass, face, False)
+
+
+def _render_once(work, src, out_dir, name, start, end, layout, fg_h, ass, face, punch):
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
     for f in config.FONTS_DIR.glob("*.ttf"):
         shutil.copyfile(f, work / "f" / f.name)
-    fc = _filter(layout, fg_h, face) + f"[v0]ass={name}.ass:fontsdir=f[v]"
+    fc = _filter(layout, fg_h, face) + f"[v0]ass={name}.ass:fontsdir=f" + (_punch(end - start) if punch else "") + "[v]"
     base = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src),
             "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt"]

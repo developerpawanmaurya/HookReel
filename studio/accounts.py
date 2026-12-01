@@ -28,10 +28,21 @@ SETTING_DEFAULTS = {"discord_webhook": "", "telegram_token": "", "telegram_chat"
                     # every account, whatever creator a clip is from: a gap between posts and a ceiling per day,
                     # so a backlog never goes out in one burst (which platforms read as spam)
                     "min_gap_min": 20, "account_daily_max": 20,
-                    "timezone": "", "keep_source_days": 7}
-SETTING_RANGES = {"digest_hour": (0, 23), "min_gap_min": (0, 720), "account_daily_max": (1, 100), "keep_source_days": (1, 365)}
+                    "timezone": "", "keep_source_days": 7,
+                    # finding streams: which games, how many to record at once, how big, which languages, where to post
+                    "discover_games": "", "discover_count": 2, "discover_min_viewers": 3000, "discover_lang": "",
+                    "discover_accounts": "", "discover_min_score": 85,
+                    # phone approval, the weekly compilation, title tests
+                    "approve_on_phone": False, "weekly_video": False, "weekly_day": 6, "weekly_hour": 18,
+                    "weekly_accounts": "", "weekly_count": 10, "weekly_last": "",
+                    "title_test": False, "telegram_offset": 0}
+SETTING_RANGES = {"digest_hour": (0, 23), "min_gap_min": (0, 720), "account_daily_max": (1, 100), "keep_source_days": (1, 365),
+                  "discover_count": (0, 10), "discover_min_viewers": (0, 10_000_000), "discover_min_score": (0, 100),
+                  "weekly_day": (0, 6), "weekly_hour": (0, 23), "weekly_count": (3, 30), "telegram_offset": (0, 10**15)}
+BOOL_SETTINGS = ("paused", "tour_done", "approve_on_phone", "weekly_video", "title_test")
 
 YT_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+YT_EDIT = "https://www.googleapis.com/auth/youtube"     # only asked for when title testing is on: changing a title
 IG = "https://graph.instagram.com"
 IG_HOST = IG
 FB_VER = "v25.0"
@@ -40,7 +51,7 @@ IG_UPLOAD = "https://rupload.facebook.com/ig-api-upload/v21.0"
 IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
 TT = "https://open.tiktokapis.com/v2"
 TT_SCOPES = "user.info.basic,video.publish"
-PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}
+PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok", "facebook": "Facebook"}
 
 
 def _dir() -> Path:
@@ -78,8 +89,9 @@ def _write(name, data):
 # name -> (what the platform calls the id, what it calls the secret, .env names for both)
 APPS = {"google": ("Client ID", "Client secret", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
         "instagram": ("Meta app ID", "Meta app secret", "HOOKREEL_IG_APP_ID", "HOOKREEL_IG_APP_SECRET"),
-        "tiktok": ("Client key", "Client secret", "HOOKREEL_TIKTOK_CLIENT_KEY", "HOOKREEL_TIKTOK_CLIENT_SECRET")}
-APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok"}
+        "tiktok": ("Client key", "Client secret", "HOOKREEL_TIKTOK_CLIENT_KEY", "HOOKREEL_TIKTOK_CLIENT_SECRET"),
+        "twitch": ("Client ID", "Client secret", "HOOKREEL_TWITCH_CLIENT_ID", "HOOKREEL_TWITCH_CLIENT_SECRET")}
+APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok", "facebook": "instagram", "twitch": "twitch"}
 _apps_seen = {"at": None, "data": {}}
 
 
@@ -113,6 +125,13 @@ def app_keys(name: str) -> tuple:
     return (config.env(id_env) or "").strip(), (config.env(secret_env) or "").strip()
 
 
+def fb_config_id() -> str:
+    """The Facebook Login for Business configuration for posting Reels to Facebook Pages (Page asset, with
+    pages_show_list, pages_read_engagement and pages_manage_posts). Separate from Instagram's."""
+    saved = (_apps_saved().get("instagram") or {}).get("fb_config", "")
+    return str(saved or config.env("HOOKREEL_FB_CONFIG_ID") or "").strip()
+
+
 def ig_config_id() -> str:
     """The Facebook Login for Business configuration of the Meta app ("API setup with Unified login"). Meta apps made
     since autumn 2026 only offer that setup; older apps with "API setup with Instagram login" leave this empty."""
@@ -121,6 +140,8 @@ def ig_config_id() -> str:
 
 
 def can_connect(platform: str) -> bool:
+    if platform == "facebook" and not fb_config_id():
+        return False
     return all(app_keys(APP_FOR[platform]))
 
 
@@ -137,7 +158,8 @@ def apps_public() -> dict:
                          "id_hint": cid[:6] + "…" if len(cid) > 10 else cid, "redirect": redirect_for(platform),
                          "https": config.PUBLIC_URL.startswith("https://"),
                          "from_dashboard": bool((_apps_saved().get(name) or {}).get("id")),
-                         **({"config_hint": ig_config_id()} if platform == "instagram" else {})}
+                         **({"config_hint": ig_config_id()} if platform == "instagram" else {}),
+                         **({"config_hint": fb_config_id(), "ready": bool(cid and secret and fb_config_id())} if platform == "facebook" else {})}
     return out
 
 
@@ -148,6 +170,8 @@ def save_app(platform: str, cid: str, secret: str, config_id: str | None = None)
     name = APP_FOR[platform]
     cid, secret = str(cid or "").strip()[:200], str(secret or "").strip()[:300]
     old = _apps_saved().get(name) or {}
+    if not cid and not secret and config_id is not None and old.get("id"):
+        cid = old["id"]                           # only the configuration changed (Facebook Pages next to Instagram)
     if not cid and not secret:
         raise ValueError(f"Paste the {APPS[name][0]} and {APPS[name][1]}.")
     cid = cid or old.get("id", "")                # only a new secret typed: keep the saved id
@@ -159,11 +183,16 @@ def save_app(platform: str, cid: str, secret: str, config_id: str | None = None)
     with _lock:
         data = dict(_apps_saved())
         data[name] = {"id": cid, "secret": secret}
-        if platform == "instagram":
-            keep = (old.get("config", "") if old.get("id") == cid else "")
-            conf = re.sub(r"\D", "", str(config_id or "")) if config_id is not None else keep
+        for k in ("config", "fb_config"):          # one Meta app serves Instagram and Facebook: keep both configurations
+            if old.get(k) and old.get("id") == cid:
+                data[name][k] = old[k]
+        if platform in ("instagram", "facebook") and config_id is not None:
+            conf = re.sub(r"\D", "", str(config_id or ""))
+            key = "config" if platform == "instagram" else "fb_config"
             if conf:
-                data[name]["config"] = conf[:40]
+                data[name][key] = conf[:40]
+            else:
+                data[name].pop(key, None)
         tmp = _apps_file().with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         try:
@@ -199,11 +228,16 @@ def connect_url(platform: str) -> str:
     state, redirect = _new_state(platform), redirect_for(platform)
     if platform == "youtube":
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
-            "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": YT_SCOPES,
+            "client_id": cid, "redirect_uri": redirect, "response_type": "code",
+            "scope": YT_SCOPES + (" " + YT_EDIT if settings().get("title_test") else ""),
             "access_type": "offline", "prompt": "consent", "state": state})
     if platform == "instagram" and ig_config_id():
         return f"https://www.facebook.com/{FB_VER}/dialog/oauth?" + urlencode({
             "client_id": cid, "config_id": ig_config_id(), "redirect_uri": redirect, "response_type": "code",
+            "override_default_response_type": "true", "state": state})
+    if platform == "facebook":
+        return f"https://www.facebook.com/{FB_VER}/dialog/oauth?" + urlencode({
+            "client_id": cid, "config_id": fb_config_id(), "redirect_uri": redirect, "response_type": "code",
             "override_default_response_type": "true", "state": state})
     if platform == "instagram":
         return "https://www.instagram.com/oauth/authorize?" + urlencode({
@@ -217,7 +251,8 @@ def connect_finish(platform: str, code: str, state: str) -> dict:
     code = (code or "").split("#")[0]           # Instagram adds "#_" to the code
     if not code:
         raise ValueError("The platform did not send a sign-in code. Try again.")
-    return {"youtube": _youtube_finish, "instagram": _instagram_finish, "tiktok": _tiktok_finish}[platform](code)
+    return {"youtube": _youtube_finish, "instagram": _instagram_finish, "tiktok": _tiktok_finish,
+            "facebook": _facebook_finish}[platform](code)
 
 
 # ------------------------------------------------------------------ links the platforms can fetch a clip from
@@ -275,8 +310,10 @@ def save_settings(patch: dict) -> dict:
         for k, v in patch.items():
             if k not in SETTING_DEFAULTS:
                 continue
-            if k in ("paused", "tour_done"):
-                v = bool(v)
+            if k in BOOL_SETTINGS:
+                v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
+            elif k in ("discover_accounts", "weekly_accounts"):
+                v = ",".join(str(x).strip() for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip())[:600]
             elif k in SETTING_RANGES:
                 lo, hi = SETTING_RANGES[k]
                 v = max(lo, min(hi, int(float(v))))
@@ -332,7 +369,8 @@ def get(aid):
 
 def list_accounts() -> list:
     return [{"id": a["id"], "platform": a["platform"], "label": PLATFORM_NAMES[a["platform"]], "name": a["name"],
-             "added": a["added"], "detail": a.get("detail", ""), "paused": a.get("paused") or None} for a in _all()]
+             "added": a["added"], "detail": a.get("detail", ""), "paused": a.get("paused") or None,
+             "can_edit": a.get("platform") == "youtube" and youtube_can_edit(a)} for a in _all()]
 
 
 def pause_account(aid: str, why: str) -> bool:
@@ -454,7 +492,7 @@ def _youtube_finish(code: str) -> dict:
         raise ValueError("That Google account has no YouTube channel. Create one on YouTube, then connect again.")
     item = ch["items"][0]
     acc = {"id": f"yt_{item['id']}", "platform": "youtube", "name": item["snippet"]["title"], "added": time.time(),
-           "refresh_token": tok["refresh_token"], "access_token": tok["access_token"],
+           "refresh_token": tok["refresh_token"], "access_token": tok["access_token"], "scopes": tok.get("scope", ""),
            "expires": time.time() + tok.get("expires_in", 3600) - 60}
     _put(acc)
     return acc
@@ -473,7 +511,7 @@ def _yt_token(acc) -> str:
     return acc["access_token"]
 
 
-def youtube_upload(acc, path: Path, title: str, description: str, tags: list, privacy: str):
+def youtube_upload(acc, path: Path, title: str, description: str, tags: list, privacy: str, short: bool = True):
     token = _yt_token(acc)
     meta = {"snippet": {"title": re.sub(r"[<>]", "", title)[:100] or "Clip", "description": re.sub(r"[<>]", "", description)[:4900],
                         "tags": tags[:15], "categoryId": "20"},
@@ -489,7 +527,28 @@ def youtube_upload(acc, path: Path, title: str, description: str, tags: list, pr
                       "Uploading to YouTube").json()
     got = (done.get("status") or {}).get("privacyStatus") or privacy
     note = YT_LOCKED if privacy != "private" and got == "private" else ""
-    return done["id"], f"https://www.youtube.com/shorts/{done['id']}", note
+    url = f"https://www.youtube.com/shorts/{done['id']}" if short else f"https://www.youtube.com/watch?v={done['id']}"
+    return done["id"], url, note
+
+
+def youtube_can_edit(acc) -> bool:
+    return YT_EDIT in str(acc.get("scopes", "")).split()
+
+
+def youtube_retitle(acc, video_id: str, title: str):
+    """Change an uploaded video's title. The whole snippet is sent back as it is, so nothing else changes."""
+    tok = _yt_token(acc)
+    got = _check(httpx.get("https://www.googleapis.com/youtube/v3/videos", params={"part": "snippet", "id": video_id},
+                           headers={"Authorization": f"Bearer {tok}"}, timeout=30), "Reading the video").json().get("items") or []
+    if not got:
+        raise RuntimeError("YouTube no longer has that video.")
+    sn = got[0]["snippet"]
+    body = {"id": video_id, "snippet": {"title": re.sub(r"[<>]", "", title)[:100], "categoryId": sn.get("categoryId", "20"),
+                                        "description": sn.get("description", ""), "tags": sn.get("tags", []),
+                                        "defaultLanguage": sn.get("defaultLanguage")}}
+    body["snippet"] = {k: v for k, v in body["snippet"].items() if v is not None}
+    _check(httpx.put("https://www.googleapis.com/youtube/v3/videos", params={"part": "snippet"}, json=body,
+                     headers={"Authorization": f"Bearer {tok}"}, timeout=30), "Changing the title")
 
 
 YT_LOCKED = ("YouTube locked this upload as private because the Google Cloud project hasn't passed YouTube's API audit yet. "
@@ -577,6 +636,58 @@ def _instagram_unified_finish(code: str) -> dict:
         raise ValueError("No Instagram account came back. Connect again and tick your Instagram account, and make "
                          "sure it is a Creator or Business account in the same business portfolio as the Meta app.")
     return made
+
+
+# ------------------------------------------------------------------ Facebook Pages (Reels), through the same Meta app
+def _facebook_finish(code: str) -> dict:
+    """Facebook Login for Business with the Pages configuration: every Page the person ticked becomes an account,
+    with that Page's own token (Reels are posted as the Page)."""
+    cid, secret = app_keys("instagram")
+    tok = _check(httpx.get(f"{FB}/oauth/access_token", params={
+        "client_id": cid, "client_secret": secret, "redirect_uri": redirect_for("facebook"), "code": code},
+        timeout=30), "Facebook sign-in").json()["access_token"]
+    pages = _check(httpx.get(f"{FB}/me/accounts", params={"fields": "id,name,access_token,tasks", "limit": 50,
+                                                          "access_token": tok}, timeout=30), "Reading your Pages").json().get("data") or []
+    made = None
+    for pg in pages:
+        if not pg.get("access_token"):
+            continue
+        made = {"id": f"fb_{pg['id']}", "platform": "facebook", "name": pg.get("name") or "Facebook Page", "added": time.time(),
+                "page_id": str(pg["id"]), "token": pg["access_token"], "token_time": time.time(), "detail": "Facebook Page (Reels)"}
+        _put(made)
+    if not made:
+        raise ValueError("No Facebook Page came back. Connect again and tick the Page to post to, and check the Page is "
+                         "in the same business portfolio as the Meta app.")
+    return made
+
+
+def facebook_upload(acc, path: Path, caption: str):
+    """A Reel on the Page: start an upload, send the file, then publish it with the caption."""
+    page, tok = acc["page_id"], acc["token"]
+    start = _check(httpx.post(f"{FB}/{page}/video_reels", data={"upload_phase": "start", "access_token": tok}, timeout=30),
+                   "Starting the Facebook Reel").json()
+    vid = start["video_id"]
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        _check(httpx.post(start.get("upload_url") or f"https://rupload.facebook.com/video-upload/{FB_VER}/{vid}",
+                          headers={"Authorization": f"OAuth {tok}", "offset": "0", "file_size": str(size)},
+                          content=f.read(), timeout=900), "Uploading the Facebook Reel")
+    _check(httpx.post(f"{FB}/{page}/video_reels", data={"upload_phase": "finish", "video_id": vid, "video_state": "PUBLISHED",
+                                                        "description": caption[:2200], "access_token": tok}, timeout=60),
+           "Publishing the Facebook Reel")
+    return vid, f"https://www.facebook.com/reel/{vid}"
+
+
+def facebook_views(acc, video_id: str):
+    r = httpx.get(f"{FB}/{video_id}/video_insights", params={"metric": "blue_reels_play_count", "access_token": acc["token"]},
+                  timeout=30)
+    if r.status_code != 200:
+        return None
+    data = r.json().get("data") or []
+    try:
+        return int(data[0]["values"][0]["value"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def instagram_add(token: str) -> dict:

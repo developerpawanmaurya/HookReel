@@ -63,6 +63,7 @@ def main() -> int:
                 ("stopping a video that is waiting or being made", ["tests/test_stop.py"]),
                 ("updating the server with one click", ["tests/test_self_update.py"]),
                 ("posting pace, blocked accounts, duplicates, insights and freeing space", ["tests/test_upkeep.py"]),
+                ("finding streams, phone approval, weekly video, title tests, earnings", ["tests/test_growth.py"]),
                 ("Instagram through Meta's Unified login", ["tests/test_ig_unified.py"]),
                 ("answers that are not quite right", ["tests/test_answer.py"]),
                 ("knowing which game a stream is", ["tests/test_games.py"]),

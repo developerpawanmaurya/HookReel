@@ -74,8 +74,11 @@ def _startup():
     posting.start()
     from . import updates
     updates.start()                  # looks for a newer HookReel every minute, in the background
-    from . import upkeep
+    from . import discover, phone, upkeep, weekly
     upkeep.start()                   # frees old recordings, warns on a full disk, keeps account details fresh
+    discover.start()                 # finds the biggest live streams of the chosen games and records the top ones
+    phone.start()                    # reads Post / Change title / Skip taps from Telegram
+    weekly.start()                   # the weekly compilation video
 
 
 # ================================================================ the gate: who is asking, and are they allowed
@@ -1341,6 +1344,40 @@ def ai_test(request: Request):
 @app.get("/api/overview")
 def overview():
     return posting.overview()
+
+
+@app.get("/api/discover")
+def discover_get():
+    from . import discover
+    return discover.status()
+
+
+@app.post("/api/discover/run")
+def discover_run():
+    from . import discover
+    _throttle("discover:" + ctx.uid(), 6, 600)
+    try:
+        out = discover.run_once()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Couldn't look for streams: {safe.friendly(e, 200)}")
+    return dict(discover.status(), ran=out)
+
+
+@app.post("/api/weekly/build")
+def weekly_build():
+    from . import weekly
+    _throttle("weekly:" + ctx.uid(), 3, 3600)
+    uid = ctx.uid()
+
+    def run():
+        with ctx.as_user(uid):
+            try:
+                job = weekly.build(7, accounts.settings()["weekly_count"])
+                alerts.notify(f"your compilation is ready: {job['title']}", kind="clip", link="/app/videos")
+            except Exception as e:  # noqa: BLE001
+                alerts.notify(f"the compilation wasn't made: {str(e)[:200]}", kind="clip")
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True}
 
 
 @app.get("/api/insights")

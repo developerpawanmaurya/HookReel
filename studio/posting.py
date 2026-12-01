@@ -149,7 +149,7 @@ def enqueue(job, clip, account_ids, now=False, again=False) -> list:
             p = {"id": secrets.token_hex(8), "user": ctx.uid(), "job": job["id"], "clip": clip["id"], "creator": job["creator"],
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                  "due_at": due, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
-                 "score": clip.get("score", 0), "category": clip.get("category") or "other", "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
+                 "score": clip.get("score", 0), "category": clip.get("category") or "other", "title_b": clip.get("title_b") or "", "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
             _posts.append(p)
             made.append(p)
         _save()
@@ -173,6 +173,9 @@ def on_clip_ready(job, clip):
     if dup:
         creators.log(c["id"], f"Not posted, already going out from {dup}: {clip.get('title') or clip.get('hook')}")
         return
+    from . import phone
+    if phone.ready() and phone.ask(job, clip, c):
+        return                       # the owner decides on their phone
     made = enqueue(job, clip, c["accounts"])
     if made:
         creators.log(c["id"], f"Queued for {len(made)} account(s): {clip.get('title') or clip.get('hook')}")
@@ -257,9 +260,15 @@ def _post(p):
         title, cap = _title(clip, job), _caption(clip, creator, job)
         note = ""
         if acc["platform"] == "youtube":
-            rid, url, note = accounts.youtube_upload(acc, path, title, cap + "\n\n#Shorts", clip.get("hashtags", []), creator["privacy"])
+            long_video = job.get("kind") == "compilation"       # a regular video, not a Short
+            rid, url, note = accounts.youtube_upload(acc, path, title, cap if long_video else cap + "\n\n#Shorts",
+                                                     clip.get("hashtags", []), creator["privacy"], short=not long_video)
+        elif job.get("kind") == "compilation":
+            raise RuntimeError("The weekly compilation is a landscape video, for YouTube only.")
         elif acc["platform"] == "instagram":
             rid, url = accounts.instagram_upload(acc, path, f"{title}\n\n{cap}", job["id"])
+        elif acc["platform"] == "facebook":
+            rid, url = accounts.facebook_upload(acc, path, f"{title}\n\n{cap}")
         elif acc["platform"] == "tiktok":
             rid, url = accounts.tiktok_upload(acc, path, f"{title}\n\n{cap}", creator["privacy"])
         else:
@@ -334,11 +343,44 @@ def _stats_for(recent):
                 if p["account"] == aid and p["remote_id"] in views:
                     p["views"] = views[p["remote_id"]]
     for p in recent:
-        acc = accounts.get(p["account"]) if p["platform"] == "instagram" else None
+        acc = accounts.get(p["account"]) if p["platform"] in ("instagram", "facebook") else None
         if acc:
-            v = accounts.instagram_views(acc, p["remote_id"])
+            v = (accounts.instagram_views if p["platform"] == "instagram" else accounts.facebook_views)(acc, p["remote_id"])
             if v is not None:
                 p["views"] = v
+
+
+TEST_AFTER_H = 6          # a title gets this long before it is judged
+TEST_BELOW = 0.4          # ...and is swapped if it has under this share of the account's usual views
+
+
+def _title_tests(recent):
+    """Title testing (YouTube): a post that is doing much worse than this account usually does, six hours in, gets
+    its second title. Each post is tried once; what happens afterwards shows in the views like any other post."""
+    if not accounts.settings().get("title_test"):
+        return
+    for aid in {p["account"] for p in recent if p["platform"] == "youtube"}:
+        acc = accounts.get(aid)
+        if not acc or not accounts.youtube_can_edit(acc):
+            continue
+        settled = sorted(p["views"] for p in _mine() if p["account"] == aid and p["status"] == "posted"
+                         and p.get("views") is not None and time.time() - (p.get("posted_at") or 0) > 86400)
+        if len(settled) < 5:
+            continue                       # nothing to compare with yet
+        usual = settled[len(settled) // 2]
+        for p in recent:
+            age = time.time() - (p.get("posted_at") or 0)
+            if p["account"] != aid or p.get("title_swapped") or not p.get("title_b") or p["title_b"] == p["title"] \
+                    or not (TEST_AFTER_H * 3600 < age < 30 * 3600) or (p.get("views") or 0) >= usual * TEST_BELOW:
+                continue
+            try:
+                accounts.youtube_retitle(acc, p["remote_id"], p["title_b"])
+                p.update(title_swapped=time.time(), title_a=p["title"], title_a_views=p.get("views") or 0, title=p["title_b"])
+                creators.log(p["creator"], f"Title test on {p['account_name']}: \"{p['title_a']}\" had {p['title_a_views']} views "
+                                           f"after {int(age // 3600)}h, so it is now \"{p['title']}\"")
+            except Exception as e:  # noqa: BLE001
+                p["title_swapped"] = -1
+                creators.log(p["creator"], f"Title test couldn't change the title: {str(e)[:150]}")
 
 
 def _stats():
@@ -346,7 +388,9 @@ def _stats():
         for uid in {p.get("user") for p in _posts if p.get("user")}:
             try:
                 with ctx.as_user(uid):
-                    _stats_for([p for p in _mine() if p["status"] == "posted" and time.time() - p["posted_at"] < 14 * 86400])
+                    recent = [p for p in _mine() if p["status"] == "posted" and time.time() - p["posted_at"] < 14 * 86400]
+                    _stats_for(recent)
+                    _title_tests(recent)
             except Exception:  # noqa: BLE001
                 pass
         _save()
@@ -446,10 +490,29 @@ def insights(creator_id=None, min_age_h=24) -> dict:
     by_platform = table(lambda p: p["platform"])
     top = sorted(ps, key=lambda p: -p["views"])[:5]
     best_hours = [r["key"] for r in sorted((r for r in by_hour if r["posts"] >= 2), key=lambda r: -r["avg_views"])[:3]]
-    return {"posts": len(ps), "by_creator": by_creator, "by_kind": by_kind, "by_hour": by_hour, "by_platform": by_platform,
+    return {"posts": len(ps), "by_creator": by_creator, "earnings": earnings(), "by_kind": by_kind, "by_hour": by_hour, "by_platform": by_platform,
             "best_hours": best_hours,
             "top": [{"title": p["title"], "views": p["views"], "url": p.get("url"), "platform": p["platform"],
                      "creator": names.get(p["creator"], "")} for p in top]}
+
+
+def earnings() -> dict:
+    """Estimated campaign pay: each creator's views (all posts, any age) times their pay per 1,000 views, all time and
+    this month by the owner's clock. Only creators with a pay rate set are counted."""
+    month = _local(time.time()).strftime("%Y-%m")
+    rows = []
+    for c in creators.all_creators():
+        rate = float(c.get("rate_per_1k") or 0)
+        if rate <= 0:
+            continue
+        ps = [p for p in _mine() if p["creator"] == c["id"] and p["status"] == "posted"]
+        views = sum(p.get("views") or 0 for p in ps)
+        mviews = sum(p.get("views") or 0 for p in ps if _local(p.get("posted_at") or 0).strftime("%Y-%m") == month)
+        rows.append({"id": c["id"], "name": c["name"], "rate": rate, "views": views, "month_views": mviews,
+                     "total": round(views / 1000 * rate, 2), "month": round(mviews / 1000 * rate, 2), "posts": len(ps)})
+    rows.sort(key=lambda r: -r["total"])
+    return {"rows": rows, "total": round(sum(r["total"] for r in rows), 2), "month": round(sum(r["month"] for r in rows), 2),
+            "month_name": _local(time.time()).strftime("%B")}
 
 
 def hint_for(creator_id) -> str:

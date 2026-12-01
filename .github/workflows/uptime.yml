@@ -1,0 +1,54 @@
+# Uptime check, from outside the server: every 10 minutes GitHub opens HookReel's /healthz. If it doesn't answer twice
+# in a row, the run fails (GitHub emails you about failed runs) and a message goes to a Discord channel and/or
+# Telegram chat if those are set, and another when it is back.
+# Set these in the repository: Settings, Secrets and variables, Actions.
+#   Variable  HOOKREEL_URL              e.g. https://hookreel.infinitypillars.com  (no trailing slash)
+#   Secret    UPTIME_DISCORD_WEBHOOK    optional, a Discord webhook link
+#   Secrets   UPTIME_TELEGRAM_TOKEN and UPTIME_TELEGRAM_CHAT   optional, a Telegram bot token and chat id
+# GitHub pauses scheduled checks in a repository with no commits for 60 days; re-enable it under Actions if so.
+name: Uptime
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+concurrency: uptime
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Last known state
+        uses: actions/cache/restore@v4
+        with:
+          path: .uptime
+          key: uptime-${{ github.run_id }}
+          restore-keys: uptime-
+      - name: Check HookReel
+        env:
+          URL: ${{ vars.HOOKREEL_URL || 'https://hookreel.infinitypillars.com' }}
+          DISCORD: ${{ secrets.UPTIME_DISCORD_WEBHOOK }}
+          TG_TOKEN: ${{ secrets.UPTIME_TELEGRAM_TOKEN }}
+          TG_CHAT: ${{ secrets.UPTIME_TELEGRAM_CHAT }}
+        run: |
+          set -u
+          ok() { curl -fsS -m 20 -o /dev/null "$URL/healthz"; }
+          say() {
+            if [ -n "$DISCORD" ]; then curl -fsS -m 15 -H 'Content-Type: application/json' -d "{\"content\":\"$1\"}" "$DISCORD" >/dev/null || true; fi
+            if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then curl -fsS -m 15 "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
+              --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" >/dev/null || true; fi
+          }
+          was=$(cat .uptime 2>/dev/null || echo up)
+          if ok || { sleep 30; ok; }; then now=up; else now=down; fi
+          echo "HookReel is $now (was $was)"
+          if [ "$now" != "$was" ]; then
+            if [ "$now" = down ]; then say "HookReel is DOWN: $URL isn't answering. Check the Oracle server."
+            else say "HookReel is back up: $URL"; fi
+          fi
+          echo "$now" > .uptime
+          [ "$now" = up ]
+      - name: Remember the state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .uptime
+          key: uptime-${{ github.run_id }}

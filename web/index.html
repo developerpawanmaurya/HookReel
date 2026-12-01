@@ -1337,7 +1337,7 @@ function pathFor(v, tab) {
 function fromPath(path) {
   const m = path.match(/^\/app\/creators\/([^/]+)(?:\/(setup|activity|clips))?\/?$/);
   if (m) return ["c:" + decodeURIComponent(m[1]), m[2] || "clips"];
-  const st = path.match(/^\/app\/settings(?:\/(ai|profile|security|apps|posting|storage))?\/?$/);
+  const st = path.match(/^\/app\/settings(?:\/(ai|profile|security|apps|posting|discover|storage))?\/?$/);
   if (st) return ["settings", st[1] || null];
   const k = Object.keys(ROUTES).find(x => ROUTES[x] && path.replace(/\/$/, "") === "/app/" + ROUTES[x]);
   return [k || "overview", "clips"];
@@ -1948,6 +1948,7 @@ function drawCreatorForm() {
         <label class="f">Game<input data-k="game" value="${esc(c.game || "")}" placeholder="Read from the title"><small class="sub" style="font-weight:400">Left empty, the game is read from the stream's title. Set it for a streamer whose title says nothing: GTA 6, Fortnite, Elden Ring.</small></label>
         <label class="f">Shortest clip (seconds)<input data-k="min_len" type="number" value="${c.min_len}"></label>
         <label class="f">Longest clip (seconds)<input data-k="max_len" type="number" value="${c.max_len}"></label>
+        <label class="sw span"><input type="checkbox" data-k="punch" ${c.punch === false ? "" : "checked"}><span>Punchy start<small>A quick zoom on the first half second and a progress bar along the bottom. Movement in the first second stops thumbs; a visible end keeps people watching.</small></span></label>
         <label class="f">Title language<select data-k="title_lang">${opts({en:"English", hinglish:"Hinglish (Hindi in English letters)"}, c.title_lang || "en")}</select><small class="sub" style="font-weight:400">For the title, the heading on the video and the post text.</small></label>
         <label class="f">Clips per video<input data-k="max_clips" type="number" value="${c.max_clips}"></label>
         <label class="f">Minutes of live stream to keep<input data-k="buffer_min" type="number" value="${c.buffer_min}"></label></div></div>
@@ -2092,6 +2093,7 @@ const setTabs = () => [
                                           ["security", "Security", "lock", "Password and signing out"]]),
   ["apps", "Connected apps", "plug", "Where your clips get posted"],
   ["posting", "Posting & alerts", "send", "Pace, time zone and phone alerts"],
+  ["discover", "Find streams", "radio", "Record the biggest live streams by itself"],
   ...(S.status.user?.is_admin ? [["storage", "Storage", "folder", "Where videos and clips are kept"]] : [])];
 function aiHints() {
   const k = S.ai, sel = $("#ai_provider"); if (!k || !sel) return;
@@ -2174,6 +2176,7 @@ async function drawSettings() {
     }
     if (tab === "posting") {
       const st = await api("/api/settings");
+      const yts = (S.accounts || []).filter(a => a.platform === "youtube");
       const zone = st.timezone || "";
       const guess = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; } })();
       body.innerHTML = `<section class="set-sec"><h2>Posting pace</h2><p class="help">Limits for every connected account, whichever creator a clip comes from. Posting a lot at once, even with "Post now" or a retry, looks like spam to Instagram and YouTube, so clips wait their turn. Each creator can be stricter in their own Setup.</p>
@@ -2187,8 +2190,44 @@ async function drawSettings() {
             <label class="f">Telegram chat ID<input data-s="telegram_chat" value="${esc(st.telegram_chat || "")}" placeholder="Your chat ID, e.g. 123456789"></label>
             <label class="f">Daily summary at (hour, 0-23)<input data-s="digest_hour" type="number" min="0" max="23" value="${st.digest_hour}"></label></div>
           <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="testalert">${ic("send")}Send a test message</button></div></section>
+        <section class="set-sec"><h2>Approve clips on your phone</h2><p class="help">Clips that would be posted automatically are sent to your Telegram chat first, with <b>Post</b>, <b>Change title</b> and <b>Skip</b> buttons. Uses the Telegram bot above.</p>
+          <label class="sw"><input type="checkbox" data-s="approve_on_phone" ${st.approve_on_phone ? "checked" : ""}><span>Ask me before posting<small>${st.telegram_token && st.telegram_chat ? "Your Telegram bot is set." : "Set the Telegram bot token and chat ID above first."}</small></span></label>
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button></div></section>
+        <section class="set-sec"><h2>Weekly compilation</h2><p class="help">Once a week, the best clips of the last 7 days (by views) become one landscape video, counted down to number 1, with chapters and credits for every streamer, and go to the YouTube channels you pick. Longer videos are found and recommended differently from Shorts, and their watch time counts towards YouTube's monetisation.</p>
+          <label class="sw"><input type="checkbox" data-s="weekly_video" ${st.weekly_video ? "checked" : ""}><span>Make it every week</span></label>
+          <div class="fields"><label class="f">Day<select data-s="weekly_day">${opts({0:"Monday",1:"Tuesday",2:"Wednesday",3:"Thursday",4:"Friday",5:"Saturday",6:"Sunday"}, String(st.weekly_day))}</select></label>
+            <label class="f">From (hour, 0-23)<input data-s="weekly_hour" type="number" min="0" max="23" value="${st.weekly_hour}"></label>
+            <label class="f">Clips in it<input data-s="weekly_count" type="number" min="3" max="30" value="${st.weekly_count}"></label></div>
+          ${yts.length ? `<div class="row" style="margin:8px 0">${yts.map(a => `<label class="ck"><input type="checkbox" data-wacc value="${esc(a.id)}" ${String(st.weekly_accounts || "").split(",").includes(a.id) ? "checked" : ""}>Post to ${esc(a.name)}</label>`).join("")}</div>` : `<p class="sub">Connect a YouTube channel to post it; until then it waits in your Videos.</p>`}
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="weeklynow">${ic("scissors")}Make one now</button></div></section>
+        <section class="set-sec"><h2>Title testing (YouTube)</h2><p class="help">The AI writes two titles for every clip. If a YouTube Short has under 40% of your channel's usual views six hours in, HookReel switches it to the second title, once. This needs permission to edit your videos: after turning it on, disconnect YouTube and connect it again.</p>
+          <label class="sw"><input type="checkbox" data-s="title_test" ${st.title_test ? "checked" : ""}><span>Try the second title on slow Shorts<small>${S.accounts.some(a => a.platform === "youtube" && a.can_edit) ? "Your channel allows title changes." : st.title_test ? "Reconnect YouTube to allow title changes." : ""}</small></span></label>
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button></div></section>
         <section class="set-sec"><h2>What works</h2><div id="insights"><div class="set-load">Loading…</div></div></section>`;
       drawInsights($("#insights"));
+    }
+    if (tab === "discover") {
+      const admin = me?.is_admin, st = await api("/api/settings"), dv = await api("/api/discover"), apps = admin ? await api("/api/apps").catch(() => ({})) : {};
+      const tw = apps.twitch || {};
+      const acc = S.accounts || [];
+      body.innerHTML = `<section class="set-sec"><h2>Find streams</h2><p class="help">Every 10 minutes HookReel looks up the biggest live streams of the games you name and records the top few by itself. Each streamer it finds is added as a creator (their clips land there like any other's), and auto-recording turns off again when they drop out of the top. Streamers you added yourself are never changed.</p>
+          <div class="fields"><label class="f span">Games<input data-s="discover_games" value="${esc(st.discover_games || "")}" placeholder="GTA 6, Fortnite"><small class="sub" style="font-weight:400">Separate with commas. Leave empty to turn this off.</small></label>
+            <label class="f">Record the top<input data-s="discover_count" type="number" min="0" max="10" value="${st.discover_count}"><small class="sub" style="font-weight:400">streams at once (your server's limit still applies)</small></label>
+            <label class="f">Only streams with at least<input data-s="discover_min_viewers" type="number" min="0" value="${st.discover_min_viewers}"><small class="sub" style="font-weight:400">people watching</small></label>
+            <label class="f">Languages<input data-s="discover_lang" value="${esc(st.discover_lang || "")}" placeholder="Any, or e.g. hi, en"><small class="sub" style="font-weight:400">Two-letter codes: hi = Hindi, en = English.</small></label>
+            <label class="f">Auto-post their clips scoring at least<input data-s="discover_min_score" type="number" min="0" max="100" value="${st.discover_min_score}"></label></div>
+          ${acc.length ? `<p class="sub" style="margin:10px 0 4px">Post found streamers' clips to:</p><div class="row">${acc.map(a => `<label class="ck"><input type="checkbox" data-dacc value="${esc(a.id)}" ${String(st.discover_accounts || "").split(",").includes(a.id) ? "checked" : ""}>${esc(a.label)} · ${esc(a.name)}</label>`).join("")}</div><p class="sub">None ticked: their clips are made but not posted.</p>` : ""}
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="discovernow">${ic("eye")}Look now</button></div></section>
+        <section class="set-sec"><h2>Where it looks</h2>
+          <div class="applist"><div>${dv.youtube_ready ? `<span class="pill ok">Ready</span>` : `<span class="pill">Off</span>`}<b>YouTube</b><span class="sub">${dv.youtube_ready ? "Through your connected channel, every 30 minutes." : "Connect a YouTube channel in Connected apps."}</span></div>
+          <div>${dv.twitch_ready ? `<span class="pill ok">Ready</span>` : `<span class="pill">Off</span>`}<b>Twitch</b><span class="sub">${dv.twitch_ready ? "With your Twitch app." : "Needs a free Twitch app (below)."}</span></div></div>
+          ${admin ? `<div class="appsetup" style="margin-top:12px"><p class="sub">Twitch only shares its list of live streams with registered apps. Make one (free, two minutes) at <a class="lnk" href="https://dev.twitch.tv/console/apps/create" target="_blank" rel="noopener">dev.twitch.tv</a>: any name, OAuth redirect <code>https://localhost</code>, category "Application Integration", client type "Confidential". Then paste its Client ID and a new secret here.</p>
+            <div class="fields"><label class="f">Client ID<input id="tw_id" placeholder="${tw.ready ? "Saved: " + esc(tw.id_hint) + ". Paste a new one to replace it" : ""}" autocomplete="off" spellcheck="false"></label>
+              <label class="f">Client secret<input id="tw_secret" type="password" placeholder="${tw.ready ? "Saved. Paste a new one to replace it" : ""}" autocomplete="off"></label></div>
+            <div class="row"><button class="btn primary" data-act="twsave">Save Twitch app</button></div></div>` : ""}</section>
+        <section class="set-sec"><h2>Last look</h2>${dv.last_at ? `<p class="sub">${esc(when(dv.last_at))}${dv.error ? ` · <span class="err">${esc(dv.error)}</span>` : ""}</p>` : `<p class="sub">Not yet. Name a game and save.</p>`}
+          ${dv.recording.length ? `<p class="help">Recording now: <b>${dv.recording.map(esc).join(", ")}</b></p>` : ""}
+          ${dv.found.length ? `<table class="ins"><tr><th>Stream</th><th>Where</th><th>Watching</th></tr>${dv.found.map(f => `<tr><td><a class="lnk" href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a><br><span class="sub">${esc((f.title || "").slice(0, 70))}</span></td><td>${esc(f.platform)}</td><td>${Number(f.viewers).toLocaleString()}</td></tr>`).join("")}</table>` : ""}</section>`;
     }
     if (tab === "apps") {
       const conn = S.accounts || [];
@@ -2213,10 +2252,16 @@ async function drawSettings() {
            "Open <b>API setup with Unified login</b>, create a configuration (system-user token) with <b>instagram_content_publish</b>, and register the address below as its redirect URL.",
            "Paste the <b>App ID</b> and <b>App secret</b> (App settings, Basic) and the <b>Configuration ID</b> here. Older apps with <i>API setup with Instagram login</i>: leave Configuration ID empty and use the Instagram app ID and secret."],
           "Works with Creator and Business Instagram accounts. Until Meta reviews your app, only accounts you add as testers can connect."],
+        facebook: ["https://developers.facebook.com/apps", "Meta for Developers",
+          ["Use the same Meta app as Instagram. In <b>Facebook Login for Business</b>, Configurations, create one (system-user token) with your <b>Page</b> as the asset and the permissions <b>pages_show_list</b>, <b>pages_read_engagement</b> and <b>pages_manage_posts</b>.",
+           "Make sure the address below is a valid OAuth redirect URI (Facebook Login for Business, Settings).",
+           "Paste that configuration's <b>Configuration ID</b> here. The App ID and secret are only needed if you haven't set up Instagram."],
+          "Posts clips as Reels on a Facebook Page in your business portfolio."],
         tiktok: ["https://developers.tiktok.com/apps", "TikTok for Developers",
           ["Create an app and add <b>Login Kit</b> and <b>Content Posting API</b> with Direct Post turned on.",
            "Add the address below as a redirect URI, with the scopes <b>user.info.basic</b> and <b>video.publish</b>.", "Paste the Client key and Client secret here."],
           "Until TikTok reviews your app, clips are posted as private: only the account owner sees them."]};
+      const fb = '<svg viewBox="0 0 24 24"><path fill="#fff" d="M24 12.07C24 5.41 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.5h-2.8V24C19.62 23.1 24 18.1 24 12.07"/></svg>';
       const card = (pf, name, logo, bg, desc) => {
         const accs = mine(pf), st = setup?.[pf], open = S.setupOpen === pf, g = GUIDE[pf];
         const act = (ok[pf] ? `<a class="btn sm primary" href="/oauth/${pf}/start">${ic("plus")}${accs.length ? "Add another" : "Connect"}</a>`
@@ -2229,7 +2274,7 @@ async function drawSettings() {
             ${!st.https && pf !== "youtube" ? `<p class="warnline">${name} only accepts https addresses. Put HookReel on a domain with https (or a tunnel) and set HOOKREEL_PUBLIC_URL to it first.</p>` : ""}
             <div class="fields"><label class="f">${esc(st.id_label)}<input id="app_id" placeholder="${st.ready ? "Saved: " + esc(st.id_hint) + ". Paste a new one to replace it" : ""}" autocomplete="off" spellcheck="false"></label>
               <label class="f">${esc(st.secret_label)}<input id="app_secret" type="password" placeholder="${st.ready ? "Saved. Paste a new one to replace it" : ""}" autocomplete="off"></label>
-              ${pf === "instagram" ? `<label class="f">Configuration ID <small>(Unified login)</small><input id="app_config" value="${esc(st.config_hint || "")}" inputmode="numeric" autocomplete="off" spellcheck="false"></label>` : ""}</div>
+              ${pf === "instagram" || pf === "facebook" ? `<label class="f">Configuration ID <small>(${pf === "instagram" ? "Unified login" : "Pages"})</small><input id="app_config" value="${esc(st.config_hint || "")}" inputmode="numeric" autocomplete="off" spellcheck="false"></label>` : ""}</div>
             <p class="sub">${g[3]}</p>
             <div class="row"><button class="btn primary" data-act="appsave" data-p="${pf}">Save</button><button class="btn ghost" data-act="appsetup" data-p="">Close</button></div></div>` : "";
         return `<div class="appcard"><span class="applogo" style="background:${bg}">${logo}</span>
@@ -2239,6 +2284,7 @@ async function drawSettings() {
         <div class="apps">
           ${card("youtube", "YouTube", yt, "#FF0000", "Post clips to your channel as Shorts.")}
           ${card("instagram", "Instagram", ig, "linear-gradient(45deg,#F52955,#DD2A7B,#8134AF)", "Post clips as Reels. Needs a Creator or Business account.")}
+          ${card("facebook", "Facebook", fb, "#1877F2", "Post clips as Reels on your Facebook Page.")}
           ${card("tiktok", "TikTok", tt, "#000", "Post clips straight to your TikTok.")}
         </div></section>`;
     }
@@ -2253,15 +2299,24 @@ function pausedWhy(e) {
 async function drawInsights(box) {
   if (!box) return;
   let i; try { i = await api("/api/insights"); } catch (e) { box.innerHTML = `<p class="help">${esc(e.message)}</p>`; return; }
-  if (!i.posts) { box.innerHTML = `<p class="help">Once posts are a day old and have views, this shows which creators, kinds of moments and posting hours do best. The AI also uses it to lean towards what works.</p>`; return; }
+  if (!i.posts) { box.innerHTML = `<p class="help">Once posts are a day old and have views, this shows which creators, kinds of moments and posting hours do best, and estimated campaign earnings. The AI also uses it to lean towards what works.</p>`; return; }
   const n = v => Number(v).toLocaleString();
   const tbl = (title, rows, label) => rows.length ? `<h3 style="margin:14px 0 6px">${title}</h3><table class="ins"><tr><th></th><th>Posts</th><th>Avg views</th></tr>${rows.map(r => `<tr><td>${esc(label(r))}</td><td>${r.posts}</td><td>${n(r.avg_views)}</td></tr>`).join("")}</table>` : "";
   const hr = h => { const a = h % 12 || 12; return `${a} ${h < 12 ? "am" : "pm"}`; };
+  const e = i.earnings || {rows: []};
+  const money = v => "$" + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const earn = e.rows.length ? `<h3 style="margin:14px 0 6px">Campaign earnings (estimated)</h3><table class="ins"><tr><th></th><th>Rate /1k</th><th>${esc(e.month_name)}</th><th>All time</th></tr>${e.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${money(r.rate)}</td><td>${money(r.month)}</td><td>${money(r.total)}</td></tr>`).join("")}<tr><td><b>Total</b></td><td></td><td><b>${money(e.month)}</b></td><td><b>${money(e.total)}</b></td></tr></table><p class="sub">Views times each creator's pay per 1,000 views (set in their Setup). Check each campaign's own rules for what counts.</p>` : `<p class="sub" style="margin-top:12px">Set a creator's "Campaign pay per 1,000 views" in their Setup to see estimated earnings here.</p>`;
   box.innerHTML = `<p class="help">From ${i.posts} posts at least a day old. The AI leans towards the kinds of moments that do well for each creator.${i.best_hours.length ? ` Best hours to post so far: <b>${i.best_hours.map(hr).join(", ")}</b>.` : ""}</p>
     ${tbl("By creator", i.by_creator, r => r.name)}${tbl("By kind of moment", i.by_kind, r => r.key)}${tbl("By platform", i.by_platform, r => r.key)}
+    ${earn}
     ${i.top.length ? `<h3 style="margin:14px 0 6px">Best posts</h3><div class="applist">${i.top.map(t => `<div><b>${n(t.views)} views</b><span>${t.url ? `<a class="lnk" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a>` : esc(t.title)}</span><span class="sub">${esc(t.creator)} · ${esc(t.platform)}</span></div>`).join("")}</div>` : ""}`;
 }
-async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
+async function saveSettings() {
+  const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.type === "checkbox" ? i.checked : i.value);
+  if ($("#sform [data-wacc]")) d.weekly_accounts = $$("#sform [data-wacc]:checked").map(i => i.value);
+  if ($("#sform [data-dacc]")) d.discover_accounts = $$("#sform [data-dacc]:checked").map(i => i.value);
+  await send("/api/settings", d, "PUT");
+}
 
 /* ============================================================ clip editor */
 function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; drawClipDlg(true); $("#clipdlg").showModal(); }
@@ -2601,6 +2656,9 @@ document.addEventListener("click", async e => {
       const p = {}; $$("#sform [data-plan]").forEach(i => { (p[i.dataset.plan] ??= {})[i.dataset.f] = Number(i.value); });
       await send("/api/settings", {plans:p}, "PUT"); S.status = await api("/api/status"); toast("Plans saved", "ok"); return drawSettings();
     }
+    if (a === "weeklynow") { await saveSettings(); await api("/api/weekly/build", {method:"POST"}); return toast("Making the compilation. It takes a few minutes; you'll get a notice when it's in your Videos.", "ok"); }
+    if (a === "discovernow") { await saveSettings(); b.disabled = true; try { const r = await api("/api/discover/run", {method:"POST"}); toast(r.ran?.found ? `Found ${r.ran.found} stream${r.ran.found === 1 ? "" : "s"} to record.` : "Nothing big enough is live right now.", "ok"); } finally { b.disabled = false; } return drawSettings(); }
+    if (a === "twsave") { await send("/api/apps", {platform: "twitch", client_id: $("#tw_id").value, client_secret: $("#tw_secret").value}, "PUT"); toast("Twitch app saved.", "ok"); return drawSettings(); }
     if (a === "accresume") { await api(`/api/accounts/${d.id}/resume`, {method:"POST"}); toast("Posting resumed. Waiting clips go out one by one.", "ok"); await tick(); return drawSettings(); }
     if (a === "settz") { e.preventDefault(); const i = $('[data-s="timezone"]'); if (i) i.value = d.z; return; }
     if (a === "sitesave") { await send("/api/site", {contact_email: $("#site_email").value}, "PUT"); toast("Saved. The legal pages show it now.", "ok"); return; }
