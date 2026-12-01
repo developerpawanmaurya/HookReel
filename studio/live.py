@@ -844,6 +844,17 @@ def _watch_one(c):
     try:
         if active_for(c["id"]) or len(active_mine()) >= config.MAX_LIVE_PER_USER or len(active()) >= config.MAX_LIVE_TOTAL or (active() and load.busy()):
             return
+        hint = c.get("live_hint") or {}
+        if hint.get("url") and time.time() - float(hint.get("at") or 0) < 900 and not media.youtube_paused():
+            # Find streams saw this exact live video a moment ago: record it directly
+            try:
+                resolve(normalize(hint["url"]))
+                start_session(c, hint["url"])
+                creators.log(c["id"], "Found live by Find streams: recording started automatically")
+                alerts.notify(f"{c['name']} is one of the biggest live streams right now, recording started.")
+                return
+            except NotLive:
+                pass
         # the chosen channel first, then their other platforms
         urls = [c["channel"]] + [u for u in c.get("channels", {}).values() if u != c["channel"]]
         for url in urls:

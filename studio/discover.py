@@ -98,6 +98,7 @@ def youtube_top(game: str, langs: list, n: int = 10) -> list:
             for it in v.json().get("items", []):
                 viewers[it["id"]] = int((it.get("liveStreamingDetails") or {}).get("concurrentViewers") or 0)
     out = [{"platform": "youtube", "url": f"https://www.youtube.com/channel/{i['snippet']['channelId']}",
+            "watch": f"https://www.youtube.com/watch?v={i['id']['videoId']}",
             "name": i["snippet"].get("channelTitle", ""), "viewers": viewers.get(i["id"]["videoId"], 0),
             "title": i["snippet"].get("title", ""), "game": game, "lang": ""} for i in items if i.get("id", {}).get("videoId")]
     _yt_cache[key] = (time.time(), out)
@@ -160,6 +161,9 @@ def run_once() -> dict:
         if not c:
             continue
         keep.add(c["id"])
+        if f.get("watch"):
+            # the exact live video: recorded straight away, without asking YouTube's channel page if they are live
+            creators.update(c["id"], {"live_hint": {"url": f["watch"], "at": time.time()}})
         if c.get("discovered") and not c["auto_watch"]:
             creators.update(c["id"], {"auto_watch": True})
             creators.log(c["id"], f"In the top {s['discover_count']} {f['game']} streams ({f['viewers']:,} watching): auto-record on")
