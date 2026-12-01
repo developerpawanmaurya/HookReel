@@ -440,7 +440,7 @@ def insights(creator_id=None, min_age_h=24) -> dict:
         rows = [{"key": k, "posts": len(v), "avg_views": round(sum(v) / len(v))} for k, v in groups.items()]
         return sorted(rows, key=lambda r: -r["avg_views"])
 
-    by_creator = [dict(r, name=names.get(r["key"], r["key"])) for r in table(lambda p: p["creator"])]
+    by_creator = [dict(r, name=names.get(r["key"]) or ("Videos added by hand" if not r["key"] else r["key"])) for r in table(lambda p: p["creator"])]
     by_kind = table(_category)
     by_hour = sorted(table(lambda p: _local(p["posted_at"]).hour), key=lambda r: r["key"])
     by_platform = table(lambda p: p["platform"])
