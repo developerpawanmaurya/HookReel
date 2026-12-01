@@ -201,11 +201,71 @@ def explain(e) -> str:
     return ""
 
 
+# ---------------------------------------------------------------- finding a working model by itself
+_healed = {"at": 0.0}
+_SKIP = ("image", "tts", "audio", "live", "embed", "computer", "robotics", "transcribe", "vision", "guard", "whisper",
+         "lyria", "veo", "imagen", "nano-banana", "deep-research", "antigravity", "customtools", "moderation", "search")
+
+
+def _version(name: str) -> float:
+    m = re.search(r"(\d+(?:\.\d+)?)", name)
+    return float(m.group(1)) if m else 0.0
+
+
+def _rank(found: list, broken: list) -> list:
+    """Models to try, best guess first: the same kind as the one that broke (flash, mini, haiku...), newest first,
+    then the rest. Image, speech and other special-purpose models are left out."""
+    family = next((f for f in ("flash-lite", "flash", "mini", "haiku", "sonnet", "pro", "turbo", "instant", "nano")
+                   if any(f in b for b in broken)), "flash")
+    ok = [m for m in found if m not in broken and not any(k in m.lower() for k in _SKIP)]
+    stable = lambda m: "preview" not in m and "exp" not in m  # noqa: E731
+    return sorted(ok, key=lambda m: (family not in m, not stable(m), -_version(m), "latest" not in m, m))
+
+
+def heal(error) -> str:
+    """The models in use are gone ("unknown model") or all overloaded: look at what the service offers now, try a few
+    likely ones, and keep the first that answers. At most once every 20 minutes. Returns the model now in use, or ""."""
+    import time
+    text = str(error).lower()
+    gone = "404" in text or "not found" in text or "unknown model" in text or "does not exist" in text or "not_found" in text
+    busy = "http 5" in text or "overloaded" in text or "high demand" in text or "unavailable" in text
+    if not (gone or busy) or time.time() - _healed["at"] < 1200 or not ready():
+        return ""
+    _healed["at"] = time.time()
+    old = models()
+    try:
+        found = list_models()
+    except Exception:  # noqa: BLE001
+        return ""
+    for m in _rank(found, old)[:6]:
+        try:
+            call(m, 'Answer with a JSON array that holds the single string "ok".', {"type": "ARRAY", "items": {"type": "STRING"}})
+        except Exception:  # noqa: BLE001
+            continue
+        keep = [m] + [x for x in old if x in found and x != m]
+        save(provider(), keep[:5], current()["base_url"])
+        clear_problem()
+        try:
+            from . import alerts
+            alerts.notify(f"the AI model {old[0] if old else '?'} stopped working, so HookReel switched to {m} by itself", kind="ai")
+        except Exception:  # noqa: BLE001
+            pass
+        return m
+    return ""
+
+
 def note_problem(e):
     import time
     why = explain(e)
     if why:
+        fresh = problem["text"] != why or time.time() - problem["at"] > 6 * 3600
         problem.update(text=why, at=time.time())
+        if fresh:                  # tell the owner's phone once, not on every failed call
+            try:
+                from . import alerts
+                alerts.notify(f"the AI isn't answering. {why}", kind="ai")
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def clear_problem():

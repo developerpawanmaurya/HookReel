@@ -74,6 +74,8 @@ def _startup():
     posting.start()
     from . import updates
     updates.start()                  # looks for a newer HookReel every minute, in the background
+    from . import upkeep
+    upkeep.start()                   # frees old recordings, warns on a full disk, keeps account details fresh
 
 
 # ================================================================ the gate: who is asking, and are they allowed
@@ -1340,6 +1342,11 @@ def overview():
     return posting.overview()
 
 
+@app.get("/api/insights")
+def insights(creator: str = ""):
+    return posting.insights(creator or None)
+
+
 @app.get("/api/settings")
 def get_settings():
     return accounts.public_settings()
@@ -1361,7 +1368,20 @@ def list_accounts():
 
 @app.delete("/api/accounts/{aid}")
 def remove_account(aid: str):
+    acc = accounts.get(aid)
     accounts.remove(aid)
+    if acc:
+        threading.Thread(target=accounts.revoke, args=(acc,), daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{aid}/resume")
+def resume_account(aid: str):
+    try:
+        accounts.resume_account(aid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    ctx.bump()
     return {"ok": True}
 
 
@@ -1427,8 +1447,19 @@ def _on_this_computer(request: Request) -> bool:
 @app.get("/api/storage")
 def storage_get(request: Request):
     from . import storage
+    from . import upkeep
     _admin(request)
-    return storage.info(_on_this_computer(request))
+    return dict(storage.info(_on_this_computer(request)), backup=upkeep.backup_status(),
+                keep_source_days=accounts.settings()["keep_source_days"])
+
+
+@app.post("/api/storage/tidy")
+def storage_tidy(request: Request):
+    """Free old recordings now, instead of waiting for the hourly tidy."""
+    from . import upkeep
+    _admin(request)
+    _throttle("tidy:" + ctx.uid(), 6, 600)
+    return upkeep.tidy(force=True)
 
 
 @app.post("/api/storage/open")

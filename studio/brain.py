@@ -226,6 +226,14 @@ def ask_ai(prompt, schema=None, purpose="AI call", timeout=None):
                     time.sleep(4 * (attempt + 1))
                     continue
                 break
+    fixed = ai.heal(last)        # the model is gone or overloaded: find one that works and keep it
+    if fixed:
+        try:
+            out, sent, wrote = ai.call(fixed, prompt, schema or SCHEMA, timeout)
+            usage.record(sent, wrote, purpose)
+            return out, fixed, sent + wrote
+        except Exception as e:  # noqa: BLE001
+            last = e
     ai.note_problem(last)
     raise RuntimeError(f"The AI did not answer: {ai.explain(last) or last}")
 
@@ -288,16 +296,37 @@ def fallback_by_loudness(db, words, n, max_len, duration):
     return picks
 
 
-def _game_rules(game):
-    """The extra rules for a known game, or nothing."""
-    if not game:
+HINGLISH = """
+- LANGUAGE FOR THIS CHANNEL (this replaces the English-only rule for title, hook and description): write the title,
+  hook and description in Hinglish, the way Indian gamers talk: Hindi words in Roman letters mixed with English
+  ("Techno Gamerz ka GTA 6 mein sabse pagal escape", "Speed ne Kai ko bura phasaya"). Never use Devanagari letters.
+  Keep names of streamers, games, places and weapons as they are. Hashtags stay English.
+"""
+
+
+def _creator_rules(creator):
+    """Rules from the creator's own settings: the language of titles, and what has done well on their posts."""
+    if not creator:
         return ""
+    try:
+        from . import creators as _creators, posting as _posting
+        c = _creators.get(creator) or {}
+        out = HINGLISH if c.get("title_lang") == "hinglish" else ""
+        return out + _posting.hint_for(creator)
+    except Exception:  # noqa: BLE001 - a missing hint never stops clipping
+        return ""
+
+
+def _game_rules(game, creator=None):
+    """The extra rules for a known game and for this creator, or nothing."""
+    if not game:
+        return _creator_rules(creator)
     tags = ", ".join(games.tags_of(game)) or "the game's own tags"
     # The creator types the game in themselves, so it is treated like any other text from outside.
-    return GAME_RULES.format(game=_safe(games.name_of(game) or str(game), 40), tags=tags)
+    return GAME_RULES.format(game=_safe(games.name_of(game) or str(game), 40), tags=tags) + _creator_rules(creator)
 
 
-def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=15, max_len=60, log=print, game=None):
+def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=15, max_len=60, log=print, game=None, creator=None):
     z = loud_zscore(db)
     lines = make_lines(words, z)
     if not lines:
@@ -309,7 +338,7 @@ def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=
         windows.append((t, min(duration, t + WINDOW_SEC)))
         t += WINDOW_SEC - OVERLAP_SEC
     per_window = max(2, min(8, int(np.ceil(max_clips * 1.5 / len(windows))) + 1))
-    extra = _game_rules(game)
+    extra = _game_rules(game, creator)
     for a, b in windows:
         chunk = [l for l in lines if a <= l["s"] < b]
         if len(chunk) < 3:
@@ -341,13 +370,13 @@ def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=
     return clips, {"model": used_model, "tokens": tokens, "note": note}
 
 
-def find_live_clips(words, z, now, chat=None, title="", uploader="", min_len=15, max_len=60, existing=(), game=None):
+def find_live_clips(words, z, now, chat=None, title="", uploader="", min_len=15, max_len=60, existing=(), game=None, creator=None):
     """One live check over the recent transcript. Returns (clips, tokens_used)."""
     lines = make_lines(words, z, chat)
     if len(lines) < 3:
         return [], 0
     prompt = (HEAD.format(title=_safe(title) or "unknown", uploader=_safe(uploader) or "unknown", n=2)
-              + _game_rules(game)
+              + _game_rules(game, creator)
               + LIVE_NOTE.format(now=now)
               + RULES.format(min_len=min_len, max_len=max_len, transcript=_fmt(lines)))
     out, _model, spent = ask_ai(prompt, purpose="Live check")
@@ -360,7 +389,7 @@ def find_live_clips(words, z, now, chat=None, title="", uploader="", min_len=15,
     return clips, spent
 
 
-def describe(text, title="", uploader="", game=None, timeout=None):
+def describe(text, title="", uploader="", game=None, timeout=None, creator=None):
     """Hook, title and post text for a clip the user cut by hand."""
     blank = {"score": 0, "category": "other", "hook": "", "title": "", "description": "", "hashtags": [],
              "highlight_words": [], "reason": "Clipped by hand."}
@@ -368,7 +397,7 @@ def describe(text, title="", uploader="", game=None, timeout=None):
         return blank
     prompt = (f"A streamer's viewer clipped this moment by hand.\nVideo title: {_safe(title) or 'unknown'}\n"
               f"Channel: {_safe(uploader) or 'unknown'}\n\nReturn exactly one item describing it. Set start and end to 0."
-              + _game_rules(game)
+              + _game_rules(game, creator)
               + RULES.format(min_len=0, max_len=0, transcript=_safe(text, 8000)))
     try:
         out, _m, _u = ask_ai(prompt, purpose="Hand clip: title and hook", timeout=timeout)
@@ -459,14 +488,14 @@ SIG_SCHEMA = {
 
 
 def judge_transcript(words, start, now, title="", uploader="", min_len=15, max_len=60, existing=(), n=2, must=False,
-                    game=None, timeout=None):
+                    game=None, timeout=None, creator=None):
     """Judge 1: words only. Returns (clips, tokens)."""
     lines = make_lines(words)
     if len(lines) < 3:
         return [], 0
     prompt = (TRANSCRIPT_JUDGE.format(title=_safe(title) or "unknown", uploader=_safe(uploader) or "unknown", start=start, now=now,
                                       n=n, must=MUST_PICK if must else NOT_MUST)
-              + _game_rules(game)
+              + _game_rules(game, creator)
               + RULES.format(min_len=min_len, max_len=max_len, transcript=_fmt(lines)))
     out, _model, spent = ask_ai(prompt, purpose="Live: words judge", timeout=timeout)
     clips = []

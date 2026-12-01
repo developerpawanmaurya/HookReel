@@ -39,8 +39,50 @@ def forget(uid: str):
         _save()
 
 
+def _local(t):
+    """A moment as the owner's clock reads it (their time zone from Settings, else the server's)."""
+    import datetime as _dt
+    z = accounts.tz()
+    return _dt.datetime.fromtimestamp(t, z) if z else _dt.datetime.fromtimestamp(t)
+
+
 def _day(t):
-    return time.strftime("%Y-%m-%d", time.localtime(t))
+    return _local(t).strftime("%Y-%m-%d")
+
+
+def _window(spec):
+    """"18-23" -> (18, 23); "" -> None. The end hour is not included; "22-2" runs past midnight."""
+    try:
+        a, b = (int(x) for x in str(spec or "").split("-"))
+        return (a, b) if 0 <= a < 24 and 0 < b <= 24 and a != b else None
+    except ValueError:
+        return None
+
+
+def _in_window(t, w):
+    if not w:
+        return True
+    h = _local(t).hour
+    return w[0] <= h < w[1] if w[0] < w[1] else (h >= w[0] or h < w[1])
+
+
+def _next_window_start(t, w):
+    """The next time at or after t that is inside the posting hours."""
+    if not w or _in_window(t, w):
+        return t
+    import datetime as _dt
+    d = _local(t).replace(minute=0, second=0, microsecond=0)
+    for _ in range(48):
+        d += _dt.timedelta(hours=1)
+        if _in_window(d.timestamp(), w):
+            return d.timestamp()
+    return t
+
+
+def _next_day_start(t, w):
+    import datetime as _dt
+    d = (_local(t) + _dt.timedelta(days=1)).replace(hour=(w[0] if w else 9), minute=0, second=0, microsecond=0)
+    return d.timestamp()
 
 
 def _mirror(p):
@@ -52,16 +94,44 @@ def _mirror(p):
         jobs.save(job)
 
 
-def _next_slot(account_id, gap_min, cap):
-    """Earliest time that respects the gap between posts and the daily cap for this account."""
-    mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + ("posted",)]
-    t = max(time.time(), max((p.get("posted_at") or p["due_at"] for p in mine), default=0) + gap_min * 60)
-    for _ in range(30):
-        if sum(1 for p in mine if _day(p.get("posted_at") or p["due_at"]) == _day(t)) < cap:
-            break
-        lt = time.localtime(t + 86400)
-        t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 9, 0, 0, 0, 0, -1))  # 9:00 next day
+def _next_slot(account_id, gap_min, cap, window="", skip=None):
+    """Earliest time that respects, for this account: the creator's gap and daily cap, the account's own gap and
+    daily ceiling (whatever creator the clips are from), and the creator's posting hours."""
+    st = accounts.settings()
+    gap = max(gap_min, st["min_gap_min"]) * 60
+    cap = min(cap, st["account_daily_max"])
+    w = _window(window)
+    mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + ("posted",) and p is not skip]
+    times = sorted(p.get("posted_at") or p["due_at"] for p in mine)
+    t = _next_window_start(time.time(), w)
+    for _ in range(400):
+        clash = next((x for x in times if abs(x - t) < gap), None)
+        if clash is not None:
+            t = _next_window_start(clash + gap, w)
+            continue
+        if sum(1 for x in times if _day(x) == _day(t)) >= cap:
+            t = _next_day_start(t, w)
+            continue
+        break
     return t
+
+
+def _floor_wait(p) -> float:
+    """For a post that is due now: how long until its account may post again (0 = go). This holds for "Post now"
+    and retries too, so a pile of them goes out one by one, not in a burst."""
+    st = accounts.settings()
+    gap = st["min_gap_min"] * 60
+    others = [x for x in _posts if x.get("user") == p.get("user") and x["account"] == p["account"] and x is not p]
+    if any(x["status"] == "posting" for x in others):
+        return 60
+    last = max((x.get("posted_at") or 0 for x in others if x["status"] == "posted"), default=0)
+    wait = last + gap - time.time()
+    if wait > 0:
+        return wait
+    today = sum(1 for x in others if x["status"] == "posted" and _day(x["posted_at"]) == _day(time.time()))
+    if today >= st["account_daily_max"]:
+        return _next_day_start(time.time(), None) - time.time()
+    return 0
 
 
 def enqueue(job, clip, account_ids, now=False, again=False) -> list:
@@ -75,11 +145,11 @@ def enqueue(job, clip, account_ids, now=False, again=False) -> list:
             if any(p["job"] == job["id"] and p["clip"] == clip["id"] and p["account"] == aid
                    and p["status"] in OPEN + (() if again else ("posted",)) for p in _mine()):
                 continue  # never post the same clip to the same account twice, unless asked to post it again
-            due = time.time() if now else _next_slot(aid, c["post_gap_min"], c["daily_cap"])
+            due = time.time() if now else _next_slot(aid, c["post_gap_min"], c["daily_cap"], c.get("post_window", ""))
             p = {"id": secrets.token_hex(8), "user": ctx.uid(), "job": job["id"], "clip": clip["id"], "creator": job["creator"],
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                  "due_at": due, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
-                 "score": clip.get("score", 0), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
+                 "score": clip.get("score", 0), "category": clip.get("category") or "other", "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
             _posts.append(p)
             made.append(p)
         _save()
@@ -91,13 +161,61 @@ def enqueue(job, clip, account_ids, now=False, again=False) -> list:
 def on_clip_ready(job, clip):
     """Called once when a clip first finishes rendering."""
     c = creators.get(job["creator"])
+    if clip.get("score", 0) >= 90:
+        who = (c or {}).get("name") or job.get("uploader") or "a stream"
+        alerts.notify(f"a {clip['score']}-score clip from {who} is ready: {clip.get('title') or clip.get('hook')}",
+                      kind="clip", link=f"/app/creators/{job['creator']}" if job.get("creator") else "/app/videos")
     if not c or not c["autopost"] or not c["accounts"]:
         return
     if clip.get("score", 0) < c["post_min_score"]:
         return  # includes hand-made clips (score 0): those wait for you to press Post
+    dup = duplicate_of(job, clip, c["accounts"])
+    if dup:
+        creators.log(c["id"], f"Not posted, already going out from {dup}: {clip.get('title') or clip.get('hook')}")
+        return
     made = enqueue(job, clip, c["accounts"])
     if made:
         creators.log(c["id"], f"Queued for {len(made)} account(s): {clip.get('title') or clip.get('hook')}")
+
+
+def _words(text):
+    import re as _re
+    return {w for w in _re.findall(r"[a-z0-9]+", str(text or "").lower()) if len(w) > 2 and w not in _STOP}
+
+
+_STOP = {"the", "and", "for", "with", "this", "that", "was", "his", "her", "gta", "live", "stream", "day", "you", "not", "are"}
+
+
+def _similar(a, b) -> float:
+    a, b = _words(a), _words(b)
+    return len(a & b) / max(1, min(len(a), len(b))) if a and b else 0.0
+
+
+def _wall(job, clip):
+    """When a live clip happened, by the clock: recording start plus where it is in the recording."""
+    return (job.get("created") or 0) + float(clip.get("start") or 0) if job.get("kind") == "live" else None
+
+
+def duplicate_of(job, clip, account_ids) -> str:
+    """Two streamers playing together (Kai Cenat and IShowSpeed in one lobby) are both recorded, so one moment can
+    become two clips. If a clip from another stream, made at the same minute of the clock and about the same thing,
+    is already going to the same account, this one is left out. Returns that other stream's name, or ""."""
+    t = _wall(job, clip)
+    if t is None:
+        return ""
+    for p in _mine():
+        if p["account"] not in account_ids or p["job"] == job["id"] or p["status"] not in OPEN + ("posted",):
+            continue
+        other = jobs.get(p["job"])
+        oc = next((c for c in (other or {}).get("clips", []) if c["id"] == p["clip"]), None)
+        ot = _wall(other or {}, oc or {})
+        if ot is None or abs(ot - t) > 45:
+            continue
+        same_stream = _similar(job.get("title"), other.get("title")) >= 0.5
+        same_moment = _similar(f"{clip.get('title')} {clip.get('description')}", f"{oc.get('title')} {oc.get('description')}") >= 0.4
+        if same_stream or same_moment:
+            return other.get("uploader") or other.get("title") or "another stream"
+    return ""
 
 
 def _credit(job) -> str:
@@ -151,8 +269,26 @@ def _post(p):
         if note:
             alerts.notify(f"{p['account_name']}: {note}", kind="post")
     except Exception as e:  # noqa: BLE001
-        p["tries"] += 1
         p["error"] = str(e)[-300:]
+        kind = accounts.block_kind(str(e)) if acc else ""
+        if kind == "blocked":
+            # The platform won't take anything from this account until the owner acts: every clip waiting for it
+            # would fail the same way. Stop this account, keep the clips waiting, and say so once.
+            p.update(status="scheduled", due_at=time.time() + 600)
+            if accounts.pause_account(acc["id"], str(e)):
+                why = accounts.blocked_reason(str(e))
+                creators.log(p["creator"], f"Posting to {acc['name']} paused: {why}")
+                alerts.notify(f"posting to {acc['name']} is paused: {why}", kind="post")
+            _save()
+            _mirror(p)
+            return
+        if kind == "limit":
+            # A daily allowance ran out (YouTube's upload quota, Instagram's posts per day): try tomorrow
+            p.update(status="scheduled", due_at=_next_day_start(time.time(), None) + 900)
+            _save()
+            _mirror(p)
+            return
+        p["tries"] += 1
         if p["tries"] < 3 and clip and acc:
             p.update(status="scheduled", due_at=time.time() + 600)  # try again in 10 minutes
         else:
@@ -172,8 +308,16 @@ def _run():
                 with ctx.as_user(p["user"]):
                     if accounts.settings()["paused"]:
                         continue
+                    if accounts.is_paused(p["account"]):
+                        continue
                     with _lock:
                         if p["status"] != "scheduled":
+                            continue
+                        wait = _floor_wait(p)
+                        if wait > 0:
+                            p["due_at"] = time.time() + wait
+                            _save()
+                            _mirror(p)
                             continue
                         p["status"] = "posting"
                     _post(p)
@@ -224,9 +368,12 @@ def retry(pid):
         p = next((p for p in _mine() if p["id"] == pid), None)
         if not p or p["status"] not in ("failed", "cancelled"):
             raise ValueError("Only failed or cancelled posts can be retried.")
-        p.update(status="scheduled", due_at=time.time(), tries=0, error=None)
+        c = creators.get(p["creator"]) or creators.DEFAULTS
+        p.update(status="scheduled", tries=0, error=None,
+                 due_at=_next_slot(p["account"], c["post_gap_min"], c["daily_cap"], c.get("post_window", ""), skip=p))
         _save()
     _mirror(p)
+    return p["due_at"]
 
 
 def overview() -> dict:
@@ -267,6 +414,56 @@ def overview() -> dict:
     daily = [{"day": d, "clips": made[d], "posted": posted[d], "views": views[d]} for d in days]
     return {"paused": accounts.settings()["paused"], "creators": rows, "posts": show, "daily": daily,
             "alerts": alerts.configured(), "recording": len(live.active_mine())}
+
+
+def _category(p):
+    if p.get("category"):
+        return p["category"]
+    job = jobs.get(p["job"])
+    clip = next((c for c in (job or {}).get("clips", []) if c["id"] == p["clip"]), None)
+    p["category"] = (clip or {}).get("category") or "other"
+    return p["category"]
+
+
+def insights(creator_id=None, min_age_h=24) -> dict:
+    """What has worked, from the views each post has had: by creator, by kind of moment, by hour of posting, and
+    the best posts. Only posts at least a day old count, so a post from an hour ago doesn't pull an average down."""
+    ps = [p for p in _mine() if p["status"] == "posted" and p.get("views") is not None
+          and time.time() - (p.get("posted_at") or 0) > min_age_h * 3600
+          and (creator_id is None or p["creator"] == creator_id)]
+    names = {c["id"]: c["name"] for c in creators.all_creators()}
+
+    def table(key):
+        groups = {}
+        for p in ps:
+            groups.setdefault(key(p), []).append(p["views"])
+        rows = [{"key": k, "posts": len(v), "avg_views": round(sum(v) / len(v))} for k, v in groups.items()]
+        return sorted(rows, key=lambda r: -r["avg_views"])
+
+    by_creator = [dict(r, name=names.get(r["key"], r["key"])) for r in table(lambda p: p["creator"])]
+    by_kind = table(_category)
+    by_hour = sorted(table(lambda p: _local(p["posted_at"]).hour), key=lambda r: r["key"])
+    by_platform = table(lambda p: p["platform"])
+    top = sorted(ps, key=lambda p: -p["views"])[:5]
+    best_hours = [r["key"] for r in sorted((r for r in by_hour if r["posts"] >= 2), key=lambda r: -r["avg_views"])[:3]]
+    return {"posts": len(ps), "by_creator": by_creator, "by_kind": by_kind, "by_hour": by_hour, "by_platform": by_platform,
+            "best_hours": best_hours,
+            "top": [{"title": p["title"], "views": p["views"], "url": p.get("url"), "platform": p["platform"],
+                     "creator": names.get(p["creator"], "")} for p in top]}
+
+
+def hint_for(creator_id) -> str:
+    """A line for the AI that picks clips: the kinds of moments that have done best for this creator so far."""
+    try:
+        i = insights(creator_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    rows = [r for r in i["by_kind"] if r["posts"] >= 2]
+    if i["posts"] < 6 or len(rows) < 2:
+        return ""
+    parts = "; ".join(f"{r['key']} {r['avg_views']:,} views" for r in rows[:5])
+    return ("\nWhat has done best on this channel so far (average views per post, by kind of moment): " + parts +
+            ". Give a little more weight to the kinds that do well, but never call a moment something it is not.\n")
 
 
 def digest_text() -> str:

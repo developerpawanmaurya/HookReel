@@ -34,9 +34,35 @@ Type=oneshot
 ExecStart=/bin/bash -c 'cp /opt/hookreel/deploy/self-update.sh /run/hookreel-self-update.sh && exec /bin/bash /run/hookreel-self-update.sh'
 TimeoutStartSec=3600
 UNIT
+# Nightly backup of the database and settings (deploy/backup.sh), kept 7 nights in /opt/hookreel/backups
+cat > /etc/systemd/system/hookreel-backup.service <<'UNIT'
+[Unit]
+Description=Back up HookReel's database and settings
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/hookreel/deploy/backup.sh
+UNIT
+cat > /etc/systemd/system/hookreel-backup.timer <<'UNIT'
+[Unit]
+Description=Back up HookReel every night
+
+[Timer]
+OnCalendar=*-*-* 21:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
+UNIT
 systemctl daemon-reload
 systemctl enable --now hookreel-update.path >/dev/null 2>&1 || true
+systemctl enable --now hookreel-backup.timer >/dev/null 2>&1 || true
+NEED_FIRST_BACKUP=$([ -n "$(ls /opt/hookreel/backups/db-*.sql.gz 2>/dev/null)" ] && echo 0 || echo 1)
 touch hostctl/updater
 docker compose up -d --build
 docker compose ps --format '{{.Service}}: {{.State}}'
 echo "HookReel is updated."
+# the first backup right away, once HookReel is up again, instead of waiting for tonight
+[ "${NEED_FIRST_BACKUP:-0}" = 1 ] && systemctl start --no-block hookreel-backup.service >/dev/null 2>&1 || true

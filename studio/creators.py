@@ -20,7 +20,8 @@ DEFAULTS = {"name": "", "channel": "", "style": "bounce", "layout": "blur", "cap
             "game": "",
             "trigger_words": "clip that, clip it",
             "autopost": False, "accounts": [], "post_min_score": 75, "post_gap_min": 45, "daily_cap": 6,
-            "privacy": "public", "post_footer": "", "rate_per_1k": 0.0, "channels": {}}
+            "privacy": "public", "post_footer": "", "rate_per_1k": 0.0, "channels": {},
+            "title_lang": "en", "post_window": ""}
 PLATFORMS = ("youtube", "twitch", "kick")
 
 
@@ -78,6 +79,13 @@ def _clean(data: dict) -> dict:
             v = v if v in ("free", "pro", "max") else "free"
         elif k == "decide_mode":
             v = v if v in ("both", "either") else "both"
+        elif k == "title_lang":
+            v = v if v in ("en", "hinglish") else "en"
+        elif k == "post_window":
+            v = str(v).strip().replace(" ", "")
+            m = re.fullmatch(r"(\d{1,2})-(\d{1,2})", v)
+            if v and not (m and int(m[1]) < 24 and int(m[2]) <= 24 and int(m[1]) != int(m[2])):
+                raise ValueError("Posting hours look like 18-23 (from 6 pm to 11 pm), or leave it empty for any time.")
         elif k == "privacy":
             v = v if v in ("public", "unlisted", "private") else "public"
         else:

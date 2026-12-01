@@ -24,7 +24,12 @@ _states: dict = {}   # one-time values for the connect redirects: state -> (user
 
 SECRET_KEYS = ("discord_webhook", "telegram_token")
 SETTING_DEFAULTS = {"discord_webhook": "", "telegram_token": "", "telegram_chat": "", "paused": False,
-                    "digest_hour": 8, "last_digest": "", "tour_done": False}
+                    "digest_hour": 8, "last_digest": "", "tour_done": False,
+                    # every account, whatever creator a clip is from: a gap between posts and a ceiling per day,
+                    # so a backlog never goes out in one burst (which platforms read as spam)
+                    "min_gap_min": 20, "account_daily_max": 20,
+                    "timezone": "", "keep_source_days": 7}
+SETTING_RANGES = {"digest_hour": (0, 23), "min_gap_min": (0, 720), "account_daily_max": (1, 100), "keep_source_days": (1, 365)}
 
 YT_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 IG = "https://graph.instagram.com"
@@ -272,8 +277,13 @@ def save_settings(patch: dict) -> dict:
                 continue
             if k in ("paused", "tour_done"):
                 v = bool(v)
-            elif k == "digest_hour":
-                v = max(0, min(23, int(v)))
+            elif k in SETTING_RANGES:
+                lo, hi = SETTING_RANGES[k]
+                v = max(lo, min(hi, int(float(v))))
+            elif k == "timezone":
+                v = str(v).strip()[:60]
+                if v and not valid_tz(v):
+                    raise ValueError("That time zone isn't known. Use a name like Asia/Kolkata or Europe/London.")
             else:
                 v = str(v).strip()[:300]
                 if k == "discord_webhook" and v and not v.startswith("https://discord.com/api/webhooks/"):
@@ -283,6 +293,27 @@ def save_settings(patch: dict) -> dict:
             s[k] = v
         _write("settings.json", s)
         return s
+
+
+def valid_tz(name: str) -> bool:
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(name)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def tz():
+    """The owner's time zone, for posting hours and "per day" limits; the server's own if none is set."""
+    name = settings().get("timezone") or ""
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001
+            pass
+    return None
 
 
 def public_settings() -> dict:
@@ -301,7 +332,91 @@ def get(aid):
 
 def list_accounts() -> list:
     return [{"id": a["id"], "platform": a["platform"], "label": PLATFORM_NAMES[a["platform"]], "name": a["name"],
-             "added": a["added"], "detail": a.get("detail", "")} for a in _all()]
+             "added": a["added"], "detail": a.get("detail", ""), "paused": a.get("paused") or None} for a in _all()]
+
+
+def pause_account(aid: str, why: str) -> bool:
+    """Stop posting to one account (the platform blocked it, or its sign-in ran out). True the first time, so the
+    owner is told once, not once per waiting clip."""
+    with _lock:
+        acc = get(aid)
+        if not acc or acc.get("paused"):
+            return False
+        acc["paused"] = {"why": str(why)[:300], "at": time.time()}
+        _put(acc)
+        return True
+
+
+def resume_account(aid: str):
+    with _lock:
+        acc = get(aid)
+        if not acc:
+            raise ValueError("That account is no longer connected.")
+        acc.pop("paused", None)
+        _put(acc)
+
+
+def is_paused(aid: str) -> bool:
+    acc = get(aid)
+    return bool(acc and acc.get("paused"))
+
+
+def revoke(acc: dict):
+    """On disconnect, give the access back to the platform too, not only forget it here (YouTube's API rules ask
+    for this). Best effort: the account is removed here whatever the platform says."""
+    try:
+        if acc.get("platform") == "youtube" and acc.get("refresh_token"):
+            httpx.post("https://oauth2.googleapis.com/revoke", data={"token": acc["refresh_token"]}, timeout=15)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def refresh_profiles(max_age_days: int = 25):
+    """YouTube's rules: data read from the API is kept fresh (at most 30 days old). Re-read each channel's name and
+    picture now and then; an account whose access was taken back is paused and the owner told."""
+    for acc in _all():
+        if acc.get("platform") != "youtube" or time.time() - acc.get("checked", acc.get("added", 0)) < max_age_days * 86400:
+            continue
+        try:
+            ch = _check(httpx.get("https://www.googleapis.com/youtube/v3/channels", params={"part": "snippet", "mine": "true"},
+                                  headers={"Authorization": f"Bearer {_yt_token(acc)}"}, timeout=30), "Reading the channel").json()
+            item = (ch.get("items") or [{}])[0]
+            acc.update(name=(item.get("snippet") or {}).get("title") or acc["name"], checked=time.time())
+            _put(acc)
+        except Exception as e:  # noqa: BLE001
+            if block_kind(str(e)) == "blocked":
+                if pause_account(acc["id"], str(e)):
+                    from . import alerts
+                    alerts.notify(f"{acc['name']} needs to be connected again: {blocked_reason(str(e))}", kind="post")
+
+
+# What a platform says when it won't take posts from this account until the owner does something, as opposed to a
+# one-off failure. "limit": a daily allowance ran out, so wait; "blocked": stop and tell the owner.
+_BLOCKED = ("api access blocked", "error validating access token", "session has expired", "has not authorized",
+            "invalid_grant", "token has been expired or revoked", "access token has expired", "oauthexception\",\"code\":190",
+            "account confirmation", "checkpoint", "user is not authorized", "access_token_expired", "unauthorized",
+            "the user has not granted", "permissions error", "\"code\":10,", "application does not have permission",
+            "account_disabled", "accountsuspended", "youtubesignuprequired", "forbidden (403): {\"error\":{\"message\":\"(#10)")
+_LIMIT = ("quotaexceeded", "uploadlimitexceeded", "ratelimitexceeded", "application request limit reached",
+          "\"code\":4,", "\"code\":17,", "\"code\":32,", "\"code\":613,", "spam_risk_too_many_posts", "reached_active_user_cap")
+
+
+def block_kind(error: str) -> str:
+    low = str(error or "").lower().replace(" ", "")
+    if any(k.replace(" ", "") in low for k in _LIMIT):
+        return "limit"
+    if any(k.replace(" ", "") in low for k in _BLOCKED) or " (401)" in str(error):
+        return "blocked"
+    return ""
+
+
+def blocked_reason(error: str) -> str:
+    low = str(error or "").lower()
+    if "api access blocked" in low or "account confirmation" in low or "checkpoint" in low:
+        return "the platform blocked API access for this account. Sign in to the platform's developer site and complete any confirmation it asks for, then press Resume."
+    if "expired" in low or "invalid_grant" in low or "revoked" in low or "190" in low or "401" in low:
+        return "its sign-in has run out or was taken back. Connect it again in Settings, Connected apps."
+    return "the platform refused this account's posts. Check the account, then press Resume."
 
 
 def _put(acc):

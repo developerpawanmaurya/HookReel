@@ -487,6 +487,8 @@ img.av{object-fit:cover}
 .appsetup .warnline{font-size:12px;color:var(--brand-deep)}
 .appact{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .applist{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.applist .warnline{font-size:12px;color:var(--brand-deep);display:block}
+table.ins{border-collapse:collapse;width:100%;font-size:13px}table.ins th,table.ins td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}table.ins th{font-weight:600;color:var(--muted,#888)}table.ins td:not(:first-child),table.ins th:not(:first-child){text-align:right}
 .applist div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .applist .btn{margin-left:auto}
 @media (max-width:860px){.set-layout{grid-template-columns:1fr;gap:16px}.set-nav{position:static;flex-direction:row;overflow-x:auto}.set-link small{display:none}.set-link{flex:none}.kv div{grid-template-columns:1fr;gap:2px}}
@@ -1335,7 +1337,7 @@ function pathFor(v, tab) {
 function fromPath(path) {
   const m = path.match(/^\/app\/creators\/([^/]+)(?:\/(setup|activity|clips))?\/?$/);
   if (m) return ["c:" + decodeURIComponent(m[1]), m[2] || "clips"];
-  const st = path.match(/^\/app\/settings(?:\/(ai|profile|security|apps|storage))?\/?$/);
+  const st = path.match(/^\/app\/settings(?:\/(ai|profile|security|apps|posting|storage))?\/?$/);
   if (st) return ["settings", st[1] || null];
   const k = Object.keys(ROUTES).find(x => ROUTES[x] && path.replace(/\/$/, "") === "/app/" + ROUTES[x]);
   return [k || "overview", "clips"];
@@ -1946,6 +1948,7 @@ function drawCreatorForm() {
         <label class="f">Game<input data-k="game" value="${esc(c.game || "")}" placeholder="Read from the title"><small class="sub" style="font-weight:400">Left empty, the game is read from the stream's title. Set it for a streamer whose title says nothing: GTA 6, Fortnite, Elden Ring.</small></label>
         <label class="f">Shortest clip (seconds)<input data-k="min_len" type="number" value="${c.min_len}"></label>
         <label class="f">Longest clip (seconds)<input data-k="max_len" type="number" value="${c.max_len}"></label>
+        <label class="f">Title language<select data-k="title_lang">${opts({en:"English", hinglish:"Hinglish (Hindi in English letters)"}, c.title_lang || "en")}</select><small class="sub" style="font-weight:400">For the title, the heading on the video and the post text.</small></label>
         <label class="f">Clips per video<input data-k="max_clips" type="number" value="${c.max_clips}"></label>
         <label class="f">Minutes of live stream to keep<input data-k="buffer_min" type="number" value="${c.buffer_min}"></label></div></div>
     <div class="card"><h2>Posting</h2><p class="help">${A.length ? "Choose the accounts this creator's clips go to. One account can be shared by several creators." : "No accounts are connected yet. Connect one in Settings, then come back."}</p>
@@ -1954,6 +1957,7 @@ function drawCreatorForm() {
         <label class="f">Only auto-post clips scoring at least<input data-k="post_min_score" type="number" min="0" max="100" value="${c.post_min_score}"></label>
         <label class="f">Minutes between posts on one account<input data-k="post_gap_min" type="number" value="${c.post_gap_min}"></label>
         <label class="f">Most posts per account per day<input data-k="daily_cap" type="number" value="${c.daily_cap}"></label>
+        <label class="f">Post only between these hours<input data-k="post_window" value="${esc(c.post_window || "")}" placeholder="Any time, e.g. 18-23"><small class="sub" style="font-weight:400">Your time zone (Settings, Posting). Clips made at other times wait for the next window.</small></label>
         <label class="f">Who can see posts (YouTube, TikTok)<select data-k="privacy">${opts({public:"Public", unlisted:"Unlisted", private:"Private"}, c.privacy)}</select></label>
         <label class="f">Campaign pay per 1,000 views ($)<input data-k="rate_per_1k" type="number" step="0.1" min="0" value="${c.rate_per_1k}"></label>
         <label class="f span">Line added to every post (credit, campaign tag)<input data-k="post_footer" value="${esc(c.post_footer)}" placeholder="Clipped from @streamer"></label></div></div>
@@ -2087,6 +2091,7 @@ const setTabs = () => [
   ...(S.status.accounts === false ? [] : [["profile", "Profile", "user", "Your name, email and how you sign in"],
                                           ["security", "Security", "lock", "Password and signing out"]]),
   ["apps", "Connected apps", "plug", "Where your clips get posted"],
+  ["posting", "Posting & alerts", "send", "Pace, time zone and phone alerts"],
   ...(S.status.user?.is_admin ? [["storage", "Storage", "folder", "Where videos and clips are kept"]] : [])];
 function aiHints() {
   const k = S.ai, sel = $("#ai_provider"); if (!k || !sel) return;
@@ -2155,15 +2160,41 @@ async function drawSettings() {
                 <label class="ck"><input type="checkbox" id="stor_move" checked>Move everything that is in the current folder there too</label>
                 <p class="sub">The change happens the next time HookReel starts, so nothing is moved while a video is being made.</p>
                 <div class="row"><button class="btn primary" data-act="storsave">Use this folder</button><button class="btn ghost" data-act="storchange">Cancel</button></div></div>`
-            : `<div class="row" style="margin-top:16px"><button class="btn" data-act="storchange">Change folder</button></div>`}</section>`;
+            : `<div class="row" style="margin-top:16px"><button class="btn" data-act="storchange">Change folder</button></div>`}</section>
+        <section class="set-sec"><h2>Old recordings</h2><p class="help">The full video or stream a clip was cut from takes far more room than the clips. HookReel deletes those recordings by itself once they are this old and nothing is waiting to post from them. The clips stay. A clip from a link can still be re-trimmed later (the part is fetched again); one from a finished live stream or an upload can't.</p>
+          <div class="fields"><label class="f">Keep recordings for (days)<input data-s="keep_source_days" type="number" min="1" max="365" value="${s.keep_source_days}"></label></div>
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="stortidy">${ic("trash")}Free space now</button></div></section>
+        <section class="set-sec"><h2>Backups</h2>${s.backup && s.backup.at
+            ? `<p class="help">Every night the server saves a copy of the database and of HookReel's settings, accounts, creators and post history (not the videos), and keeps the last 7 nights in <code>/opt/hookreel/backups</code> on the server.</p>
+               <div class="ai-state">${s.backup.state === "done" ? `<span class="pill ok">${ic("check")}Last backup ${esc(when(s.backup.at))}</span>` : `<span class="pill bad">Last backup failed ${esc(when(s.backup.at))}</span>`}<span class="sub">${esc(s.backup.kept || 0)} kept, ${esc(s.backup.size || "")} in all</span></div>`
+            : `<p class="help">No backup yet. On a server set up with HookReel's Oracle script, the nightly backup starts with the next update. On your own computer, copy the folder above now and then.</p>`}</section>`;
+    }
+    if (tab === "posting") {
+      const st = await api("/api/settings");
+      const zone = st.timezone || "";
+      const guess = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; } })();
+      body.innerHTML = `<section class="set-sec"><h2>Posting pace</h2><p class="help">Limits for every connected account, whichever creator a clip comes from. Posting a lot at once, even with "Post now" or a retry, looks like spam to Instagram and YouTube, so clips wait their turn. Each creator can be stricter in their own Setup.</p>
+          <div class="fields"><label class="f">At least this many minutes between posts on one account<input data-s="min_gap_min" type="number" min="0" max="720" value="${st.min_gap_min}"></label>
+            <label class="f">At most this many posts per account per day<input data-s="account_daily_max" type="number" min="1" max="100" value="${st.account_daily_max}"></label>
+            <label class="f">Your time zone<input data-s="timezone" value="${esc(zone)}" placeholder="${esc(guess || "Asia/Kolkata")}" spellcheck="false"><small class="sub" style="font-weight:400">For posting hours, "per day" limits and the daily summary.${guess && guess !== zone ? ` Yours looks like <a href="#" class="lnk" data-act="settz" data-z="${esc(guess)}">${esc(guess)}</a>.` : ""}</small></label></div>
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button></div></section>
+        <section class="set-sec"><h2>Alerts on your phone</h2><p class="help">HookReel messages you when an account stops posting (blocked or signed out), when the AI stops answering or switches model, when the disk is nearly full, and when a clip scores 90 or more. Also once a day, a summary. Use a Discord channel, a Telegram chat, or both.</p>
+          <div class="fields"><label class="f span">Discord webhook link<input data-s="discord_webhook" type="password" placeholder="${st.discord_webhook ? "Saved. Paste a new one to replace it" : "https://discord.com/api/webhooks/…"}" autocomplete="off"><small class="sub" style="font-weight:400">In Discord: Server settings, Integrations, Webhooks, New webhook, Copy URL.</small></label>
+            <label class="f">Telegram bot token<input data-s="telegram_token" type="password" placeholder="${st.telegram_token ? "Saved. Paste a new one to replace it" : "From @BotFather"}" autocomplete="off"></label>
+            <label class="f">Telegram chat ID<input data-s="telegram_chat" value="${esc(st.telegram_chat || "")}" placeholder="Your chat ID, e.g. 123456789"></label>
+            <label class="f">Daily summary at (hour, 0-23)<input data-s="digest_hour" type="number" min="0" max="23" value="${st.digest_hour}"></label></div>
+          <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="testalert">${ic("send")}Send a test message</button></div></section>
+        <section class="set-sec"><h2>What works</h2><div id="insights"><div class="set-load">Loading…</div></div></section>`;
+      drawInsights($("#insights"));
     }
     if (tab === "apps") {
       const conn = S.accounts || [];
       const app = (key, name, logo, bg, desc, action, list) => `<div class="appcard"><span class="applogo" style="background:${bg}">${logo}</span>
           <div class="apptx"><b>${name}</b><span>${desc}</span>${list}</div><div class="appact">${action}</div></div>`;
       const mine = plat => conn.filter(a => (a.platform || a.label || "").toLowerCase().includes(plat));
-      const listOf = arr => arr.length ? `<div class="applist">${arr.map(a => `<div><span class="pill ok">Connected</span><b>${esc(a.name)}</b><span class="sub">${esc(a.detail || "")}</span>
-          <button class="btn sm ghost" data-act="accremove" data-id="${esc(a.id)}">Disconnect</button></div>`).join("")}</div>` : "";
+      const listOf = arr => arr.length ? `<div class="applist">${arr.map(a => `<div>${a.paused ? `<span class="pill bad" title="${esc(a.paused.why || "")}">Paused</span>` : `<span class="pill ok">Connected</span>`}<b>${esc(a.name)}</b><span class="sub">${esc(a.detail || "")}</span>
+          ${a.paused ? `<button class="btn sm primary" data-act="accresume" data-id="${esc(a.id)}">Resume posting</button>` : ""}<button class="btn sm ghost" data-act="accremove" data-id="${esc(a.id)}">Disconnect</button></div>
+          ${a.paused ? `<p class="warnline" style="margin:4px 0 8px">Posting stopped ${esc(when(a.paused.at))}: ${esc(pausedWhy(a.paused.why))} Clips for it are kept waiting.</p>` : ""}`).join("")}</div>` : "";
       const yt = '<svg viewBox="0 0 24 24"><path fill="#fff" d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.5A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.55 15.57V8.43L15.82 12l-6.27 3.57z"/></svg>';
       const ig = '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 2.16c3.2 0 3.58.01 4.85.07 1.17.05 1.8.25 2.23.41.56.22.96.48 1.38.9.42.42.68.82.9 1.38.16.42.36 1.06.41 2.23.06 1.27.07 1.65.07 4.85s-.01 3.58-.07 4.85c-.05 1.17-.25 1.8-.41 2.23a3.7 3.7 0 0 1-.9 1.38c-.42.42-.82.68-1.38.9-.42.16-1.06.36-2.23.41-1.27.06-1.65.07-4.85.07s-3.58-.01-4.85-.07c-1.17-.05-1.8-.25-2.23-.41a3.7 3.7 0 0 1-1.38-.9 3.7 3.7 0 0 1-.9-1.38c-.16-.42-.36-1.06-.41-2.23C2.17 15.58 2.16 15.2 2.16 12s.01-3.58.07-4.85c.05-1.17.25-1.8.41-2.23.22-.56.48-.96.9-1.38.42-.42.82-.68 1.38-.9.42-.16 1.06-.36 2.23-.41C8.42 2.17 8.8 2.16 12 2.16zM12 5.84a6.16 6.16 0 1 0 0 12.32 6.16 6.16 0 0 0 0-12.32zm0 10.16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.4-11.85a1.44 1.44 0 1 0 0 2.88 1.44 1.44 0 0 0 0-2.88z"/></svg>';
       const tt = '<svg viewBox="0 0 24 24"><path fill="#fff" d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.3 0 .59.04.86.13v-3.5a6.37 6.37 0 0 0-.86-.05A6.34 6.34 0 0 0 3.15 15.7a6.34 6.34 0 0 0 10.86 4.43 6.3 6.3 0 0 0 1.81-4.43V8.73a8.2 8.2 0 0 0 4.77 1.52V6.8a4.85 4.85 0 0 1-1-.11z"/></svg>';
@@ -2209,6 +2240,23 @@ async function drawSettings() {
         </div></section>`;
     }
   } catch (e) { body.innerHTML = `<div class="set-load">${esc(e.message)}</div>`; }
+}
+function pausedWhy(e) {
+  const low = String(e || "").toLowerCase();
+  if (/api access blocked|account confirmation|checkpoint/.test(low)) return "the platform blocked API access for this account. Sign in to the platform's developer site, complete any confirmation it asks for, then press Resume posting.";
+  if (/expired|invalid_grant|revoked|190|401/.test(low)) return "its sign-in ran out or was taken back. Disconnect it and connect it again.";
+  return "the platform refused its posts. Check the account, then press Resume posting.";
+}
+async function drawInsights(box) {
+  if (!box) return;
+  let i; try { i = await api("/api/insights"); } catch (e) { box.innerHTML = `<p class="help">${esc(e.message)}</p>`; return; }
+  if (!i.posts) { box.innerHTML = `<p class="help">Once posts are a day old and have views, this shows which creators, kinds of moments and posting hours do best. The AI also uses it to lean towards what works.</p>`; return; }
+  const n = v => Number(v).toLocaleString();
+  const tbl = (title, rows, label) => rows.length ? `<h3 style="margin:14px 0 6px">${title}</h3><table class="ins"><tr><th></th><th>Posts</th><th>Avg views</th></tr>${rows.map(r => `<tr><td>${esc(label(r))}</td><td>${r.posts}</td><td>${n(r.avg_views)}</td></tr>`).join("")}</table>` : "";
+  const hr = h => { const a = h % 12 || 12; return `${a} ${h < 12 ? "am" : "pm"}`; };
+  box.innerHTML = `<p class="help">From ${i.posts} posts at least a day old. The AI leans towards the kinds of moments that do well for each creator.${i.best_hours.length ? ` Best hours to post so far: <b>${i.best_hours.map(hr).join(", ")}</b>.` : ""}</p>
+    ${tbl("By creator", i.by_creator, r => r.name)}${tbl("By kind of moment", i.by_kind, r => r.key)}${tbl("By platform", i.by_platform, r => r.key)}
+    ${i.top.length ? `<h3 style="margin:14px 0 6px">Best posts</h3><div class="applist">${i.top.map(t => `<div><b>${n(t.views)} views</b><span>${t.url ? `<a class="lnk" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a>` : esc(t.title)}</span><span class="sub">${esc(t.creator)} · ${esc(t.platform)}</span></div>`).join("")}</div>` : ""}`;
 }
 async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
 
@@ -2550,6 +2598,13 @@ document.addEventListener("click", async e => {
       const p = {}; $$("#sform [data-plan]").forEach(i => { (p[i.dataset.plan] ??= {})[i.dataset.f] = Number(i.value); });
       await send("/api/settings", {plans:p}, "PUT"); S.status = await api("/api/status"); toast("Plans saved", "ok"); return drawSettings();
     }
+    if (a === "accresume") { await api(`/api/accounts/${d.id}/resume`, {method:"POST"}); toast("Posting resumed. Waiting clips go out one by one.", "ok"); await tick(); return drawSettings(); }
+    if (a === "settz") { e.preventDefault(); const i = $('[data-s="timezone"]'); if (i) i.value = d.z; return; }
+    if (a === "stortidy") {
+      if (!await ask("Free space now?", "Deletes the recordings of videos and streams older than a day that have nothing waiting to post. The clips stay.", "Free space")) return;
+      const r = await api("/api/storage/tidy", {method:"POST"});
+      toast(r.jobs ? `Freed ${r.freed_gb} GB from ${r.jobs} recording${r.jobs === 1 ? "" : "s"}. ${r.free_gb} GB free.` : "Nothing to free right now.", "ok"); return drawSettings();
+    }
     if (a === "testalert") { await saveSettings(); await api("/api/alerts/test", {method:"POST"}); return toast("Test message sent. Check your phone.", "ok"); }
     if (a === "accremove") {
       if (!await ask("Disconnect this account?", "Posts still waiting for it will fail.", "Disconnect", true)) return;
@@ -2572,7 +2627,7 @@ document.addEventListener("click", async e => {
         if (!await ask("Post it again?", "This clip has already gone to the account" + (accs.length > 1 ? "s" : "") + " you picked. Send another copy?", "Post again")) { b.disabled = false; return; }
         await send("/api/posts", {...body, again:true});
       }
-      toast(a === "postnow" ? "Posting now" : "Added to the queue", "ok"); return tick();
+      toast(a === "postnow" ? "Posting now, or as soon as the account's pace allows" : "Added to the queue", "ok"); return tick();
     }
   } catch (err) { b.disabled = false; toast(err.message, "bad"); }
 });

@@ -62,6 +62,7 @@ def main() -> int:
                 ("a private server: only listed emails can sign up", ["tests/test_allowlist.py"]),
                 ("stopping a video that is waiting or being made", ["tests/test_stop.py"]),
                 ("updating the server with one click", ["tests/test_self_update.py"]),
+                ("posting pace, blocked accounts, duplicates, insights and freeing space", ["tests/test_upkeep.py"]),
                 ("Instagram through Meta's Unified login", ["tests/test_ig_unified.py"]),
                 ("answers that are not quite right", ["tests/test_answer.py"]),
                 ("knowing which game a stream is", ["tests/test_games.py"]),
