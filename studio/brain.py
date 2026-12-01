@@ -57,7 +57,8 @@ Rules:
 - Do not pick intros, sponsor reads, "like and subscribe", or dead air.
 - Skip weak moments. Fewer strong clips beat many weak ones. Return [] if nothing is worth clipping.
 - score: 0-100, how likely a stranger keeps watching. Be honest; most clips are 50-80.
-- hook: at most 5 words, ALL CAPS, shown as big text on the video. Curiosity, but true to what happens.
+- hook: at most 5 words, ALL CAPS: a fallback only. The heading on the video is the title below, so put your
+  best words in the title.
 - title: 40 to 70 characters, written to stop a scroller on YouTube Shorts, Reels and TikTok:
   * Put the streamer's name (from Channel) and the game or topic in the first few words; people search for them.
   * Make a curiosity gap or name an emotion ("can't believe", "lost it", "wasn't ready"), but it must be true to
@@ -143,12 +144,27 @@ def _tidy(c, s, e, game=None):
     return {
         "start": s, "end": e, "score": max(0, min(100, int(_num(c.get("score"))))),
         "category": cat if cat in CATEGORIES else "other",
-        "hook": roman.to_roman(_text(c.get("hook"), 60)).upper(), "title": roman.to_roman(_text(c.get("title"), 100)),
+        "hook": heading(roman.to_roman(_text(c.get("title"), 100))) or roman.to_roman(_text(c.get("hook"), 60)).upper(),
+        "title": roman.to_roman(_text(c.get("title"), 100)),
         "description": roman.to_roman(_text(c.get("description"), 300)),
         "hashtags": [t for t in tags if t][:8],
         "highlight_words": [roman.to_roman(_text(h, 30)) for h in words][:8],
         "reason": _text(c.get("reason"), 200),
     }
+
+
+_NOT_TEXT = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\U000E0000-\U000E007F]+")
+
+
+def heading(title: str) -> str:
+    """The big text on the video: the clip's title, as posted, minus emoji and hashtags (the video font has
+    neither), so what people read on the clip and above it is the same."""
+    t = _NOT_TEXT.sub("", str(title or ""))
+    t = re.sub(r"(^|\s)#\w+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" -|:,")
+    if len(t) > 90:
+        t = t[:90].rsplit(" ", 1)[0].rstrip(" -|:,")
+    return t
 
 
 def _same_word(old, new):

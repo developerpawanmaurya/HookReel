@@ -32,7 +32,7 @@ words = "Okay, I hope. You are all planning wild night out there. You can"
 with patch.object(brain, "ask_ai", side_effect=[([], "m", 1), ([item], "m", 2)]) as ask:
     c = brain.describe(words, "GTA V #16", "Chan")
     check("an empty answer is asked again", ask.call_count, 2)
-    check("the second answer is used", c["hook"], "WILD NIGHT")
+    check("the second answer is used", c["title"], "T")
 with patch.object(brain, "ask_ai", side_effect=[([], "m", 1), ([], "m", 2)]):
     c = brain.describe(words, "GTA V #16", "Chan")
     check("two empty answers give a clip with no hook, not an error", c["hook"], "")

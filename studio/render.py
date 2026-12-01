@@ -132,9 +132,16 @@ def _hook_events(hook, dur, y):
     if not words:
         return []
     lines = [" ".join(words)]
+    wide = lambda ls: max(f.width(l, size) for l in ls)                              # noqa: E731
     if f.width(lines[0], size) > HOOK["max_w"] and len(words) > 1:      # two lines, split where they come out most even
-        cut = min(range(1, len(words)), key=lambda i: max(f.width(" ".join(words[:i]), size), f.width(" ".join(words[i:]), size)))
+        cut = min(range(1, len(words)), key=lambda i: wide([" ".join(words[:i]), " ".join(words[i:])]))
         lines = [" ".join(words[:cut]), " ".join(words[cut:])]
+    if wide(lines) > HOOK["max_w"] and len(words) > 2:                  # a full title: three even lines before shrinking
+        a, b = min(((i, j) for i in range(1, len(words) - 1) for j in range(i + 1, len(words))),
+                   key=lambda ij: wide([" ".join(words[:ij[0]]), " ".join(words[ij[0]:ij[1]]), " ".join(words[ij[1]:])]))
+        three = [" ".join(words[:a]), " ".join(words[a:b]), " ".join(words[b:])]
+        if wide(three) < wide(lines):
+            lines = three
     widest = max(f.width(l, size) for l in lines)
     if widest > HOOK["max_w"]:
         size = max(40, int(size * HOOK["max_w"] / widest))

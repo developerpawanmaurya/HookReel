@@ -398,7 +398,9 @@ def request_render(jid, cid, changes: dict):
         raise ValueError("A clip can be 3 to 180 seconds long.")
     for k in ("hook", "title", "description", "style", "layout"):
         if k in changes:
-            new[k] = str(changes[k])[:{"hook": 60, "title": 100, "description": 2000}.get(k, 20)]
+            new[k] = str(changes[k])[:{"hook": 90, "title": 100, "description": 2000}.get(k, 20)]
+    if "title" in changes and "hook" not in changes and brain.heading(new["title"]):
+        new["hook"] = brain.heading(new["title"])     # a new title shows on the video too
     if new.get("style") not in render.STYLES:
         new["style"] = DEFAULTS["style"]
     if new.get("layout") not in render.LAYOUTS:
