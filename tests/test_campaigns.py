@@ -70,6 +70,21 @@ with ctx.as_user(u.id):
     check("pausing the campaign stops its creator", not creators.get(cr["id"])["auto_watch"] and not creators.get(cr["id"])["autopost"])
     check("a creator outside campaigns has no required text", campaigns.caption_extra("someone-else") == "")
 
+with ctx.as_user(u.id):
+    # ---- a campaign video YouTube refused is tried again when YouTube lets the server back in
+    with patch("studio.live.check_now"):
+        c2 = campaigns.save({"name": "Videos", "creator_name": "Vid Guy", "sources": "https://www.youtube.com/watch?v=abc123DEF45"})
+    with patch.object(jobs, "create", side_effect=lambda *a, **k: {"id": "new"}) as again, patch.object(jobs, "delete") as gone, \
+         patch.object(jobs, "list_jobs", return_value=[{"id": "old", "creator": c2["creator_id"], "status": "error",
+                                                        "error": "YouTube isn't letting HookReel download videos right now.",
+                                                        "source": {"url": "https://www.youtube.com/watch?v=abc123DEF45"}}]), \
+         patch("studio.media.youtube_paused", return_value=False):
+        campaigns.retry_blocked()
+    check("a video YouTube refused is queued again", again.called and gone.call_args[0][0] == "old")
+    with patch.object(jobs, "create") as again2, patch("studio.media.youtube_paused", return_value=True):
+        campaigns.retry_blocked()
+    check("...but not while YouTube is still refusing", not again2.called)
+
 # ---- the campaign's badge and ending video
 import shutil, subprocess
 from PIL import Image, ImageDraw

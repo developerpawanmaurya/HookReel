@@ -213,6 +213,29 @@ def connect(cid):
     _set(cid, done_links=sorted(done))
 
 
+def retry_blocked():
+    """A campaign video that YouTube refused to hand over is tried again once YouTube lets the server back in,
+    instead of staying failed. Runs every few minutes."""
+    from . import jobs, media
+    if media.youtube_paused():
+        return
+    for c in all_campaigns():
+        if c["status"] != "active" or not c["creator_id"]:
+            continue
+        mine = [j for j in jobs.list_jobs() if j.get("creator") == c["creator_id"]]
+        for url in [u for u in c["sources"] if not _is_channel(u)]:
+            latest = next((j for j in mine if (j.get("source") or {}).get("url") == url), None)   # newest first
+            if latest and latest.get("status") == "error" and "YouTube isn't letting" in str(latest.get("error") or ""):
+                try:
+                    jobs.create({"type": "url", "url": url, "name": c["name"]},
+                                {"min_len": c["min_len"], "max_len": c["max_len"]}, creator=c["creator_id"])
+                    jobs.delete(latest["id"])
+                except Exception:  # noqa: BLE001
+                    pass
+                if media.youtube_paused():
+                    return
+
+
 def _set(cid, **kw):
     with _lock:
         all_ = _load()

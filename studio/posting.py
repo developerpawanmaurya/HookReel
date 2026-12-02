@@ -315,6 +315,9 @@ def _post(p):
     _mirror(p)
 
 
+_last_retry = [0.0]
+
+
 def _run():
     while True:
         time.sleep(15)
@@ -344,6 +347,15 @@ def _run():
                     _post(p)
             except Exception:  # noqa: BLE001
                 pass
+        if time.time() - _last_retry[0] > 300:
+            _last_retry[0] = time.time()
+            from . import auth, campaigns
+            for uid in auth.user_ids():
+                try:
+                    with ctx.as_user(uid):
+                        campaigns.retry_blocked()
+                except Exception:  # noqa: BLE001
+                    pass
         for uid in {p.get("user") for p in list(_posts) if p.get("submit") == "due" and p.get("submit_by", 0) < time.time() - 60}:
             try:
                 from . import campaigns
