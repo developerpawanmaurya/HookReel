@@ -21,7 +21,7 @@ DEFAULTS = {"name": "", "channel": "", "style": "bounce", "layout": "blur", "cap
             "trigger_words": "clip that, clip it",
             "autopost": False, "accounts": [], "post_min_score": 75, "post_gap_min": 45, "daily_cap": 6,
             "privacy": "public", "post_footer": "", "rate_per_1k": 0.0, "channels": {},
-            "title_lang": "en", "post_window": "", "discovered": False, "punch": True, "live_hint": {}}
+            "title_lang": "en", "post_window": "", "discovered": False, "punch": True, "live_hint": {}, "campaign": ""}
 PLATFORMS = ("youtube", "twitch", "kick")
 
 
@@ -81,6 +81,8 @@ def _clean(data: dict) -> dict:
             v = v if v in ("both", "either") else "both"
         elif k == "live_hint":
             v = {"url": str(v.get("url", ""))[:300], "at": float(v.get("at") or 0)} if isinstance(v, dict) and str(v.get("url", "")).startswith("https://") else {}
+        elif k == "campaign":
+            v = str(v or "")[:20] if re.fullmatch(r"[0-9a-f]{0,20}", str(v or "")) else ""
         elif k == "title_lang":
             v = v if v in ("en", "hinglish") else "en"
         elif k == "post_window":

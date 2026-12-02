@@ -488,6 +488,13 @@ img.av{object-fit:cover}
 .appact{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .applist{display:flex;flex-direction:column;gap:6px;margin-top:10px}
 .applist .warnline{font-size:12px;color:var(--brand-deep);display:block}
+.funnel{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:10px 0}.funnel.sm{grid-template-columns:repeat(6,1fr);margin:12px 0 6px}
+.fstep{background:var(--soft,#faf5f7);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;position:relative}
+.fstep b{font-size:20px;line-height:1.1}.funnel.sm .fstep b{font-size:16px}.fstep span{font-size:12px;color:var(--muted,#777)}.fstep small{font-size:11px;color:var(--brand-deep)}
+@media (max-width:760px){.funnel,.funnel.sm{grid-template-columns:repeat(3,1fr)}}
+.campcard{border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-top:12px}.campcard.off{opacity:.65}
+.cposts summary{cursor:pointer;font-size:13px;margin-top:6px}.submitnow{border:2px solid var(--brand,#F52955);border-radius:16px;padding:14px 16px}
+.submitnow h2{display:flex;gap:8px;align-items:center}.submitnow h2 svg{width:20px;height:20px}
 table.ins{border-collapse:collapse;width:100%;font-size:13px}table.ins th,table.ins td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}table.ins th{font-weight:600;color:var(--muted,#888)}table.ins td:not(:first-child),table.ins th:not(:first-child){text-align:right}
 .applist div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .applist .btn{margin-left:auto}
@@ -1275,6 +1282,7 @@ function drawShell() {  const nav = (v, icon, label, extra = "") => `<button cla
   put($("#nav"), nav("overview", navIc("home", "overview"), "Home") +
     nav("library", navIc("film", "library"), "All videos", (() => { const w = S.jobs.filter(j => ["queued", "running"].includes(j.status)).length;
       return w ? `<span class="working" title="${w} working now"><i></i>${w} working</span>` : S.jobs.length ? `<span class="count">${S.jobs.length}</span>` : ""; })()) +
+    nav("campaigns", ic("money"), "Paid campaigns", (S.toSubmit = S.status?.to_submit ?? S.toSubmit) ? `<span class="sb-tag rec" title="Posts to submit now"><i></i>${S.toSubmit} to submit</span>` : "") +
     `<h4><span>Creators</span></h4>` +
     S.creators.map(c => nav("c:" + c.id, cav(c), c.name,
       c.live_job ? `<span class="sb-tag rec" title="Recording now"><i></i>Rec</span>`
@@ -1294,6 +1302,7 @@ function drawShell() {  const nav = (v, icon, label, extra = "") => `<button cla
   if (S.view === "usage") sub = "What the AI has been used for.";
   if (S.view === "overview") sub = `${greeting()}. ${S.creators.length} creator${S.creators.length === 1 ? "" : "s"}${recording ? `, ${recording} recording now` : ""}.`;
   if (S.view === "library") sub = "Every video and recording, across all creators.";
+  if (S.view === "campaigns") sub = "Creators and brands who pay per 1,000 views for clips of them.";
   if (S.view === "settings") sub = (S.status.accounts === false ? "Your AI key and connected apps." : "Your profile, security and connected apps.");
   let pic = "", subHtml = null, tabs = "";
   if (c) {
@@ -1328,7 +1337,7 @@ function drawShell() {  const nav = (v, icon, label, extra = "") => `<button cla
   put($("#title"), `<span>${esc(title)}</span>`); put($("#subtitle"), subHtml ?? esc(sub)); put($("#actions"), act);
 }
 
-const ROUTES = {overview: "", library: "videos", settings: "settings", usage: "usage"};
+const ROUTES = {overview: "", library: "videos", campaigns: "campaigns", settings: "settings", usage: "usage"};
 function pathFor(v, tab) {
   if (v.startsWith("c:")) return `/app/creators/${encodeURIComponent(v.slice(2))}${tab && tab !== "clips" ? "/" + tab : ""}`;
   if (v === "settings") return "/app/settings" + (tab ? "/" + tab : "");
@@ -1362,6 +1371,7 @@ function go(v, tab, fromHistory) {
   else if (v === "library") view.innerHTML = `<div id="add"></div><div id="jfilter" class="jfilter" role="toolbar" aria-label="Show"></div><div id="jobs"></div>`;
   else if (v === "settings") view.innerHTML = `<div id="sform"></div>`;
   else if (v === "usage") { view.innerHTML = `<div id="usage"></div>`; loadUsage(); }
+  else if (v === "campaigns") { view.innerHTML = `<div id="camps"><div class="set-load">Loading…</div></div>`; drawCampaigns(); }
   else view.innerHTML = `<div id="stream"></div><div id="cbody"></div>`;   // the live player stays put across tabs: no restart, no rebuffer
   if ($("#add")) drawAdd(v === "overview" ? "hero" : "compact");
   if (v === "overview" && window.GradientASCII) { try { window._gaStop = GradientASCII($("#appAscii"), {colors: ["#ff7a9b", "#ffffff", "#ffaec0", "#ffc2cd", "#ffe6ec"], shape: "horizon", lightMode: true, cellSize: 16, density: 0.8, glyphOpacity: 0.26, gradientOpacity: 0.32, glow: 0.06, grain: 0.06, mouseInteraction: false, clickEffect: "none"}); } catch {} }
@@ -2355,8 +2365,94 @@ function drawClipDlg(full) {
   D.sig = sig;
   put($("#dposts"), postPills(c));
 }
+document.addEventListener("change", async e => {
+  const t = e.target.closest('select[data-act="cset"]');
+  if (!t || !t.value) return;
+  try { await api(`/api/campaigns/posts/${t.dataset.id}/${t.value}`, {method: "POST"}); toast("Updated.", "ok"); drawCampaigns(); } catch (err) { toast(err.message, "bad"); }
+});
 $("#clipdlg").addEventListener("close", () => { $("#clipdlg").innerHTML = ""; D.jid = null; });
 $("#clipdlg").addEventListener("click", e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
+/* ============================================================ paid campaigns */
+const PF = {youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok", facebook: "Facebook"};
+const money = v => "$" + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+async function drawCampaigns() {
+  const box = $("#camps"); if (!box) return;
+  let o; try { o = S.camps = await api("/api/campaigns"); S.settingsCache = await api("/api/settings"); } catch (e) { box.innerHTML = `<p class="help">${esc(e.message)}</p>`; return; }
+  S.toSubmit = o.to_submit.filter(x => x.submit_by > Date.now() / 1000).length; if (S.status) S.status.to_submit = S.toSubmit; drawShell();
+  const t = o.total;
+  const step = (n, label, sub) => `<div class="fstep"><b>${n}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  const tg = S.settingsCache?.telegram_token;
+  box.innerHTML = `
+    ${o.to_submit.length ? `<section class="set-sec submitnow"><h2>${ic("clock")}Submit these now</h2><p class="help">Marketplaces only accept a post in their own app, within ${o.window_min} minutes of it going up. Open the campaign, paste the post link, then tick Submitted.</p>
+      <div class="applist">${o.to_submit.map(x => `<div data-sub="${esc(x.id)}"><span class="pill ${x.submit_by > Date.now() / 1000 ? "warn" : "bad"} cd" data-by="${x.submit_by}"></span><b>${esc(x.campaign)}</b><span class="sub">${esc(PF[x.platform] || x.platform)} · ${esc(x.account)}</span>
+        ${x.url ? `<button class="btn sm" data-act="copytext" data-t="${esc(x.url)}">${ic("copy")}Copy post link</button>` : ""}${x.campaign_link ? `<a class="btn sm" href="${esc(x.campaign_link)}" target="_blank" rel="noopener">${ic("upright")}Open campaign</a>` : ""}
+        <button class="btn sm primary" data-act="cmark" data-id="${esc(x.id)}" data-s="submitted">${ic("check")}Submitted</button><button class="btn sm ghost" data-act="cmark" data-id="${esc(x.id)}" data-s="missed">Missed</button></div>`).join("")}</div></section>` : ""}
+    <section class="set-sec"><h2>Your funnel</h2>
+      <div class="funnel">${step(t.made, "Clips made")}${step(t.posted, "Posted")}${step(t.submitted, "Submitted")}${step(t.approved, "Approved")}${step(Number(t.views).toLocaleString(), "Paid views")}${step(money(t.earned_est), "Earned (est.)", t.earned_approved ? money(t.earned_approved) + " approved" : "")}</div>
+      <p class="help">Each step shows where clips are lost: unposted clips need accounts, unsubmitted ones need your tap within ${o.window_min} minutes, rejected ones need a closer look at the brief. ${tg ? "" : `<b>Set up a Telegram bot in <a class="lnk" href="/app/settings/posting">Posting &amp; alerts</a></b> so the submit link reaches your phone the moment a clip goes up.`}</p></section>
+    <section class="set-sec"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Campaigns</h2><button class="btn primary" data-act="campnew">${ic("plus")}Add a campaign</button></div>
+      <div id="campform"></div>
+      ${o.campaigns.length ? o.campaigns.map(campCard).join("") : `<div class="empty-camp"><p class="help">No campaigns yet. Find one on a clipping marketplace, join it there (connect the same social accounts you connected here), then add it with its link, rate and rules.</p>
+        <div class="applist"><div><b>Content Rewards</b><span class="sub">The biggest marketplace (runs on Whop). Most clipping campaigns pay about $1 per 1,000 views.</span><a class="btn sm" href="https://contentrewards.com/c/discover" target="_blank" rel="noopener">${ic("upright")}Browse campaigns</a></div>
+        <div><b>Vyro, ClipFarm, ClipAffiliates</b><span class="sub">Other pay-per-view clipping marketplaces.</span></div></div>
+        <p class="sub" style="margin-top:10px">Compare more than the rate: the minimum payout, the cap per clip, the budget left and which platforms count decide what a clip really earns.</p></div>`}</section>`;
+  tickCountdowns();
+}
+function campCard(c) {
+  const f = c.funnel;
+  const posts = c.posts.length ? `<details class="cposts"><summary>${c.posts.length} post${c.posts.length === 1 ? "" : "s"}</summary><table class="ins"><tr><th>Post</th><th>Status</th><th>Views</th><th>Earns</th><th></th></tr>${c.posts.map(p => `<tr>
+      <td>${p.url ? `<a class="lnk" href="${esc(p.url)}" target="_blank" rel="noopener">${esc((p.title || "").slice(0, 60))}</a>` : esc((p.title || "").slice(0, 60))}<br><span class="sub">${esc(PF[p.platform] || p.platform)} · ${esc(p.account)}</span></td>
+      <td>${p.status !== "posted" ? `<span class="pill">${esc(p.status === "scheduled" ? "waiting " + clock(p.due_at) : p.status)}</span>` : `<span class="pill ${({approved: "ok", submitted: "ok", rejected: "bad", missed: "bad", due: "warn"})[p.submit] || ""}">${esc(p.submit || "posted")}</span>`}</td>
+      <td>${p.views == null ? "" : Number(p.views).toLocaleString()}</td><td>${p.earned ? money(p.earned) : ""}</td>
+      <td>${p.status === "posted" ? `<select data-act="cset" data-id="${esc(p.id)}"><option value="">Change…</option>${["submitted", "approved", "rejected", "missed"].filter(x => x !== p.submit).map(x => `<option value="${x}">${x[0].toUpperCase() + x.slice(1)}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</table></details>` : "";
+  return `<div class="campcard ${c.status !== "active" ? "off" : ""}">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><div><b style="font-size:16px">${esc(c.name)}</b> ${c.status !== "active" ? `<span class="pill">${esc(c.status)}</span>` : `<span class="pill ok">Active</span>`}
+      <div class="sub">${esc(c.marketplace)} · ${money(c.rate_per_1k)} per 1,000 views${c.min_payout ? ` · min ${money(c.min_payout)}` : ""}${c.max_payout ? ` · cap ${money(c.max_payout)} a clip` : ""} · ${c.platforms.map(p => PF[p]).join(", ")}${c.budget_left ? ` · ${money(c.budget_left)} budget left` : ""}</div></div>
+      <div class="row">${c.link ? `<a class="btn sm" href="${esc(c.link)}" target="_blank" rel="noopener">${ic("upright")}Open</a>` : ""}${c.creator_id ? `<button class="btn sm" data-act="go" data-v="c:${esc(c.creator_id)}">${ic("film")}Clips</button>` : ""}<button class="btn sm" data-act="campedit" data-id="${esc(c.id)}">${ic("cog")}Edit</button>
+        <button class="btn sm ghost" data-act="campstatus" data-id="${esc(c.id)}" data-s="${c.status === "active" ? "paused" : "active"}">${c.status === "active" ? "Pause" : "Resume"}</button></div></div>
+    <div class="funnel sm">${[["made", "made"], ["posted", "posted"], ["submitted", "submitted"], ["approved", "approved"]].map(([k, l]) => `<div class="fstep"><b>${f[k]}</b><span>${l}</span></div>`).join("")}<div class="fstep"><b>${Number(f.views).toLocaleString()}</b><span>views</span></div><div class="fstep"><b>${money(f.earned_est)}</b><span>earned (est.)</span>${f.per_post ? `<small>${money(f.per_post)} a post</small>` : ""}</div></div>
+    ${!c.accounts.length ? `<p class="warnline">No accounts picked: clips are made but not posted. Edit the campaign and tick the accounts you connected to ${esc(c.marketplace)}.</p>` : ""}
+    ${!c.sources.length ? `<p class="warnline">No sources: add the creator's channel or the video links the campaign allows.</p>` : ""}
+    ${f.missed ? `<p class="warnline">${f.missed} post${f.missed === 1 ? " was" : "s were"} not submitted within 30 minutes and earn nothing.</p>` : ""}
+    ${posts}</div>`;
+}
+function campForm(c) {
+  c = c || {platforms: ["youtube", "instagram", "tiktok"], rate_per_1k: 1, min_payout: 0, max_payout: 0, fee_pct: 10, min_len: 15, max_len: 60, min_score: 75, accounts: [], sources: [], marketplace: "Content Rewards", language: "en"};
+  const accs = S.accounts || [];
+  return `<div class="appsetup" style="margin:12px 0"><h3 style="margin:0 0 8px">${c.id ? "Edit campaign" : "Add a campaign"}</h3>
+    <p class="sub">Join it on the marketplace first, with the same social accounts you connected here. Copy its rules from the campaign page.</p>
+    <div class="fields">
+      <label class="f">Campaign name<input data-c="name" value="${esc(c.name || "")}" placeholder="e.g. Kai Cenat clipping"></label>
+      <label class="f">Creator or brand<input data-c="creator_name" value="${esc(c.creator_name || "")}" placeholder="Who the clips are of"></label>
+      <label class="f span">Campaign link<input data-c="link" value="${esc(c.link || "")}" placeholder="https://contentrewards.com/…"></label>
+      <label class="f">Marketplace<input data-c="marketplace" value="${esc(c.marketplace || "")}"></label>
+      <label class="f">Pay per 1,000 views ($)<input data-c="rate_per_1k" type="number" step="0.01" min="0" value="${c.rate_per_1k}"></label>
+      <label class="f">Minimum payout per clip ($)<input data-c="min_payout" type="number" step="0.01" min="0" value="${c.min_payout}"><small class="sub" style="font-weight:400">Below this a clip earns nothing. 0 if none.</small></label>
+      <label class="f">Cap per clip ($)<input data-c="max_payout" type="number" step="0.01" min="0" value="${c.max_payout}"><small class="sub" style="font-weight:400">0 if no cap.</small></label>
+      <label class="f">Marketplace fee (%)<input data-c="fee_pct" type="number" step="0.5" min="0" max="50" value="${c.fee_pct}"></label>
+      <label class="f">Budget left ($)<input data-c="budget_left" type="number" step="1" min="0" value="${c.budget_left || 0}"></label>
+      <label class="f">Shortest clip (s)<input data-c="min_len" type="number" value="${c.min_len}"></label>
+      <label class="f">Longest clip (s)<input data-c="max_len" type="number" value="${c.max_len}"></label>
+      <label class="f">Post clips scoring at least<input data-c="min_score" type="number" min="0" max="100" value="${c.min_score}"></label>
+      <label class="f">Title language<select data-c="language">${opts({en: "English", hinglish: "Hinglish"}, c.language || "en")}</select></label>
+      <label class="f span">Sources, one link per line<textarea data-c="sources" rows="3" placeholder="https://www.twitch.tv/kaicenat&#10;https://www.youtube.com/watch?v=…">${esc((c.sources || []).join("\n"))}</textarea><small class="sub" style="font-weight:400">Channels are recorded when they go live; video links (the campaign's permitted videos) are clipped once each.</small></label>
+      <label class="f span">Required in every caption<textarea data-c="required_text" rows="2" placeholder="e.g. #ad @creator or the disclosure the brief asks for">${esc(c.required_text || "")}</textarea></label>
+    </div>
+    <p class="sub" style="margin:8px 0 4px">Platforms the campaign pays for:</p><div class="row">${Object.entries(PF).map(([k, n]) => `<label class="ck"><input type="checkbox" data-cpf value="${k}" ${c.platforms.includes(k) ? "checked" : ""}>${n}</label>`).join("")}</div>
+    <p class="sub" style="margin:8px 0 4px">Post to (accounts connected to the marketplace too):</p><div class="row">${accs.length ? accs.map(a => `<label class="ck"><input type="checkbox" data-cacc value="${esc(a.id)}" ${c.accounts.includes(a.id) ? "checked" : ""}>${esc(a.label)} · ${esc(a.name)}</label>`).join("") : `<span class="sub">Connect accounts in Settings, Connected apps.</span>`}</div>
+    <label class="f span" style="margin-top:8px">Notes<input data-c="notes" value="${esc(c.notes || "")}" placeholder="Anything from the brief to remember"></label>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-act="campsave" data-id="${esc(c.id || "")}">${c.id ? "Save" : "Add and start clipping"}</button><button class="btn ghost" data-act="campcancel">Cancel</button>${c.id ? `<button class="btn ghost danger" data-act="campdel" data-id="${esc(c.id)}">Delete</button>` : ""}</div></div>`;
+}
+function tickCountdowns() {
+  clearInterval(S.cdTimer);
+  const go1 = () => $$(".cd").forEach(el => {
+    const left = Math.round(Number(el.dataset.by) - Date.now() / 1000);
+    el.textContent = left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left` : "Too late";
+    el.className = `pill cd ${left > 600 ? "warn" : "bad"}`;
+  });
+  go1(); S.cdTimer = setInterval(() => { if (!$(".cd")) return clearInterval(S.cdTimer); go1(); }, 1000);
+}
 
 /* ============================================================ render + polling */
 function render() {
@@ -2656,6 +2752,20 @@ document.addEventListener("click", async e => {
       const p = {}; $$("#sform [data-plan]").forEach(i => { (p[i.dataset.plan] ??= {})[i.dataset.f] = Number(i.value); });
       await send("/api/settings", {plans:p}, "PUT"); S.status = await api("/api/status"); toast("Plans saved", "ok"); return drawSettings();
     }
+    if (a === "campnew") { $("#campform").innerHTML = campForm(); return $("#campform [data-c=name]").focus(); }
+    if (a === "campedit") { $("#campform").innerHTML = campForm(S.camps.campaigns.find(c => c.id === d.id)); $("#campform").scrollIntoView({behavior: "smooth", block: "start"}); return; }
+    if (a === "campcancel") { $("#campform").innerHTML = ""; return; }
+    if (a === "campsave") {
+      const body = {}; $$("#campform [data-c]").forEach(i => body[i.dataset.c] = i.value);
+      body.sources = body.sources.split("\n").map(x => x.trim()).filter(Boolean);
+      body.platforms = $$("#campform [data-cpf]:checked").map(i => i.value);
+      body.accounts = $$("#campform [data-cacc]:checked").map(i => i.value);
+      await send(d.id ? `/api/campaigns/${d.id}` : "/api/campaigns", body, d.id ? "PUT" : "POST");
+      toast(d.id ? "Saved." : "Campaign added. Its sources are being recorded and clipped.", "ok"); await tick(); return drawCampaigns();
+    }
+    if (a === "campstatus") { await send(`/api/campaigns/${d.id}`, {status: d.s}, "PUT"); return drawCampaigns(); }
+    if (a === "campdel") { if (!await ask("Delete this campaign?", "Its clips and posts stay. Its creator stops recording and posting for it.", "Delete")) return; await api(`/api/campaigns/${d.id}`, {method: "DELETE"}); return drawCampaigns(); }
+    if (a === "cmark") { await api(`/api/campaigns/posts/${d.id}/${d.s}`, {method: "POST"}); toast(d.s === "submitted" ? "Marked submitted." : "Marked missed.", "ok"); return drawCampaigns(); }
     if (a === "weeklynow") { await saveSettings(); await api("/api/weekly/build", {method:"POST"}); return toast("Making the compilation. It takes a few minutes; you'll get a notice when it's in your Videos.", "ok"); }
     if (a === "discovernow") { await saveSettings(); b.disabled = true; try { const r = await api("/api/discover/run", {method:"POST"}); toast(r.ran?.found ? `Found ${r.ran.found} stream${r.ran.found === 1 ? "" : "s"} to record.` : "Nothing big enough is live right now.", "ok"); } finally { b.disabled = false; } return drawSettings(); }
     if (a === "twsave") { await send("/api/apps", {platform: "twitch", client_id: $("#tw_id").value, client_secret: $("#tw_secret").value}, "PUT"); toast("Twitch app saved.", "ok"); return drawSettings(); }

@@ -135,6 +135,7 @@ def _floor_wait(p) -> float:
 
 
 def enqueue(job, clip, account_ids, now=False, again=False) -> list:
+    from . import campaigns  # noqa: F401  (used below, imported late: campaigns imports this module)
     c = creators.get(job["creator"]) or creators.DEFAULTS
     made = []
     with _lock:
@@ -149,7 +150,8 @@ def enqueue(job, clip, account_ids, now=False, again=False) -> list:
             p = {"id": secrets.token_hex(8), "user": ctx.uid(), "job": job["id"], "clip": clip["id"], "creator": job["creator"],
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                  "due_at": due, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
-                 "score": clip.get("score", 0), "category": clip.get("category") or "other", "title_b": clip.get("title_b") or "", "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
+                 "score": clip.get("score", 0), "category": clip.get("category") or "other", "title_b": clip.get("title_b") or "",
+                 "campaign": (campaigns.for_creator(job.get("creator")) or {}).get("id", ""), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
             _posts.append(p)
             made.append(p)
         _save()
@@ -243,7 +245,9 @@ def _title(clip, job) -> str:
 
 def _caption(clip, creator, job=None):
     tags = " ".join("#" + h for h in clip.get("hashtags", []))
-    return "\n\n".join(x for x in (clip.get("description", ""), _credit(job or {}), tags, creator.get("post_footer", "")) if x)
+    from . import campaigns
+    must = campaigns.caption_extra(creator.get("id"))      # a paid campaign's required tags or disclosure
+    return "\n\n".join(x for x in (clip.get("description", ""), _credit(job or {}), tags, creator.get("post_footer", ""), must) if x)
 
 
 def _post(p):
@@ -274,6 +278,9 @@ def _post(p):
         else:
             raise RuntimeError("That kind of account is no longer supported.")
         p.update(status="posted", posted_at=time.time(), remote_id=rid, url=url, error=None, note=note)
+        if p.get("campaign"):
+            from . import campaigns
+            campaigns.on_posted(p)       # the 30-minute submission clock starts now
         creators.log(p["creator"], f"Posted to {acc['name']}: {title}" + (" (YouTube kept it private)" if note else ""))
         if note:
             alerts.notify(f"{p['account_name']}: {note}", kind="post")
@@ -319,6 +326,11 @@ def _run():
                         continue
                     if accounts.is_paused(p["account"]):
                         continue
+                    if p.get("campaign"):
+                        from . import campaigns
+                        cmp = campaigns.get(p["campaign"])
+                        if cmp and cmp["status"] != "active":
+                            continue          # a paused or ended campaign: its clips wait
                     with _lock:
                         if p["status"] != "scheduled":
                             continue
@@ -330,6 +342,13 @@ def _run():
                             continue
                         p["status"] = "posting"
                     _post(p)
+            except Exception:  # noqa: BLE001
+                pass
+        for uid in {p.get("user") for p in list(_posts) if p.get("submit") == "due" and p.get("submit_by", 0) < time.time() - 60}:
+            try:
+                from . import campaigns
+                with ctx.as_user(uid):
+                    campaigns.watch_deadlines()
             except Exception:  # noqa: BLE001
                 pass
 

@@ -580,7 +580,7 @@ def status(request: Request):
     from . import notices
     from . import updates
     me_ = _me(request)
-    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "ai": usage.brief(), "unread": notices.unread(),
+    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "ai": usage.brief(), "unread": notices.unread(), "to_submit": _to_submit_count(),
             "tour": not accounts.settings()["tour_done"],
             "youtube": accounts.youtube_ready(), "connect": {p: accounts.can_connect(p) for p in accounts.PLATFORM_NAMES}, "max_upload_mb": config.MAX_UPLOAD_MB, "upload_part_mb": config.UPLOAD_PART_MB, "max_batch": config.MAX_ACTIVE_JOBS_PER_USER,
             "styles": {k: v["label"] for k, v in render.STYLES.items()}, "layouts": render.LAYOUTS}
@@ -1377,6 +1377,59 @@ def weekly_build():
             except Exception as e:  # noqa: BLE001
                 alerts.notify(f"the compilation wasn't made: {str(e)[:200]}", kind="clip")
     threading.Thread(target=run, daemon=True).start()
+    return {"ok": True}
+
+
+def _to_submit_count() -> int:
+    try:
+        from . import campaigns
+        return sum(1 for x in campaigns.to_submit() if x["submit_by"] > time.time())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+@app.get("/api/campaigns")
+def campaigns_get():
+    from . import campaigns
+    return campaigns.overview()
+
+
+@app.post("/api/campaigns")
+def campaigns_add(body: dict = Body(...)):
+    from . import campaigns
+    try:
+        return campaigns.save(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/campaigns/{cid}")
+def campaigns_edit(cid: str, body: dict = Body(...)):
+    from . import campaigns
+    try:
+        return campaigns.save(body, cid)
+    except KeyError:
+        raise HTTPException(404, "That campaign is gone.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/campaigns/{cid}")
+def campaigns_delete(cid: str):
+    from . import campaigns
+    campaigns.remove(cid)
+    return {"ok": True}
+
+
+@app.post("/api/campaigns/posts/{pid}/{state}")
+def campaigns_mark(pid: str, state: str):
+    from . import campaigns
+    try:
+        campaigns.mark(pid, state)
+    except KeyError:
+        raise HTTPException(404, "That post is gone.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}
 
 

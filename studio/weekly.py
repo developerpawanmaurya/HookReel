@@ -35,7 +35,7 @@ def pick(days=7, n=10) -> list:
     since = time.time() - days * 86400
     best = {}
     for p in posting._mine():
-        if p["status"] != "posted" or (p.get("posted_at") or 0) < since:
+        if p["status"] != "posted" or (p.get("posted_at") or 0) < since or p.get("campaign"):
             continue
         k = (p["job"], p["clip"])
         v = p.get("views") or 0
