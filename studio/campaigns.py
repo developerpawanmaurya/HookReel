@@ -11,12 +11,16 @@ The funnel, per campaign:
   approved -> you mark what the campaign approved or rejected
   paid     -> views (read from the platforms) x the rate, with the campaign's minimum and cap, less the marketplace fee
 """
-import copy
+import hashlib
 import json
 import re
+import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
+
+import httpx
 
 from . import accounts, config, ctx
 
@@ -25,7 +29,9 @@ PLATFORMS = ("youtube", "instagram", "tiktok", "facebook")
 DEFAULTS = {"name": "", "link": "", "marketplace": "Content Rewards", "creator_name": "", "rate_per_1k": 1.0,
             "min_payout": 0.0, "max_payout": 0.0, "fee_pct": 10.0, "budget_left": 0.0, "platforms": ["youtube", "instagram", "tiktok"],
             "required_text": "", "sources": [], "min_len": 15, "max_len": 60, "min_score": 75, "accounts": [], "status": "active",
-            "notes": "", "creator_id": "", "done_links": [], "created": 0.0, "language": "en"}
+            "notes": "", "creator_id": "", "done_links": [], "created": 0.0, "language": "en",
+            # a badge or watermark the campaign wants on screen the whole clip, and a video it wants at the end
+            "overlay_url": "", "overlay_pos": "bottom", "overlay_width": 45, "outro_url": ""}
 _lock = threading.RLock()
 
 
@@ -112,6 +118,14 @@ def _clean(d: dict) -> dict:
                 if line and line not in v:
                     v.append(line[:400])
             v = v[:50]
+        elif k in ("overlay_url", "outro_url"):
+            v = str(v or "").strip()[:600]
+            if v and not v.startswith("https://"):
+                raise ValueError("The overlay and ending video are links starting with https:// (a Google Drive file link works).")
+        elif k == "overlay_pos":
+            v = v if v in ("top", "middle", "bottom") else "bottom"
+        elif k == "overlay_width":
+            v = int(_num(v, 10, 100, "The overlay width"))
         elif k == "status":
             v = v if v in ("active", "paused", "ended") else "active"
         elif k == "language":
@@ -338,3 +352,95 @@ def watch_deadlines():
     if changed:
         posting._save()
         ctx.bump()
+
+
+# ---------------------------------------------------------------- the campaign's own overlay and ending video
+def _direct(url: str) -> str:
+    """A Google Drive file link as a direct download; other links as they are."""
+    m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:export=download&)?id=)([\w-]{20,})", url)
+    return f"https://drive.usercontent.google.com/download?id={m.group(1)}&export=download&confirm=t" if m else url
+
+
+def asset(url: str, kind: str) -> Path:
+    """Fetch a campaign asset once and keep it; later clips use the kept copy."""
+    folder = config.user_dir(ctx.uid()) / "campaign_assets"
+    folder.mkdir(parents=True, exist_ok=True)
+    ext = ".png" if kind == "overlay" else ".mp4"
+    path = folder / (hashlib.sha1(url.encode()).hexdigest()[:16] + ext)
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+    with httpx.stream("GET", _direct(url), follow_redirects=True, timeout=120) as r:
+        if r.status_code != 200:
+            raise RuntimeError(f"couldn't download the campaign's {kind} ({r.status_code}). Check the link is shared with anyone.")
+        ctype = r.headers.get("content-type", "")
+        if "text/html" in ctype:
+            raise RuntimeError(f"the {kind} link opens a web page, not a file. Use a direct or Google Drive file link.")
+        tmp = path.with_suffix(".part")
+        size = 0
+        with tmp.open("wb") as f:
+            for chunk in r.iter_bytes(1 << 16):
+                size += len(chunk)
+                if size > 300_000_000:
+                    raise RuntimeError(f"the {kind} is too large.")
+                f.write(chunk)
+    tmp.replace(path)
+    return path
+
+
+def _has_audio(path: Path) -> bool:
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True, timeout=60)
+    return bool(p.stdout.strip())
+
+
+def _length(path: Path) -> float:
+    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True, timeout=60)
+    try:
+        return float(p.stdout.strip())
+    except ValueError:
+        return 1.0
+
+
+def finish_clip(job, clip, path: Path) -> bool:
+    """Put the campaign's overlay on the clip and its ending video after it. True if the clip was changed."""
+    c = for_creator(job.get("creator"))
+    if not c or not (c["overlay_url"] or c["outro_url"]):
+        return False
+    W, H = 1080, 1920
+    ins = ["-i", str(path)]
+    graph, v, a = [], "[0:v]", "[0:a]"
+    if c["overlay_url"]:
+        ins += ["-loop", "1", "-i", str(asset(c["overlay_url"], "overlay"))]
+        ow = int(W * c["overlay_width"] / 100) // 2 * 2
+        y = {"top": "H*0.07", "middle": "(H-h)/2", "bottom": "H*0.80-h/2"}[c["overlay_pos"]]
+        graph.append(f"[1:v]scale={ow}:-2,format=rgba[ov]")
+        graph.append(f"{v}[ov]overlay=x=(W-w)/2:y={y}:shortest=1,setsar=1,fps=30,format=yuv420p[vm]")
+        v = "[vm]"
+    else:
+        graph.append(f"{v}setsar=1,fps=30,format=yuv420p[vm]")
+        v = "[vm]"
+    graph.append(f"{a}aresample=48000,aformat=channel_layouts=stereo[am]")
+    a = "[am]"
+    if c["outro_url"]:
+        outro = asset(c["outro_url"], "outro")
+        n = len([x for x in ins if x == "-i"])
+        ins += ["-i", str(outro)]
+        graph.append(f"[{n}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,"
+                     f"setsar=1,fps=30,format=yuv420p[ov2]")
+        if _has_audio(outro):
+            graph.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo[oa]")
+        else:                                   # a silent ending video still needs a sound track to join on
+            ins += ["-f", "lavfi", "-t", f"{_length(outro):.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            graph.append(f"[{n + 1}:a]anull[oa]")
+        graph.append(f"{v}{a}[ov2][oa]concat=n=2:v=1:a=1[vf][af]")
+        v, a = "[vf]", "[af]"
+    tmp = path.with_name(path.stem + ".campaign.mp4")
+    cmd = ["ffmpeg", "-y", "-v", "error", *ins, "-filter_complex", ";".join(graph), "-map", v, "-map", a,
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k",
+           "-movflags", "+faststart", str(tmp)]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if p.returncode != 0:
+        raise RuntimeError("couldn't add the campaign's overlay or ending video: " + p.stderr[-300:])
+    tmp.replace(path)
+    return True

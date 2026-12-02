@@ -69,4 +69,27 @@ with ctx.as_user(u.id):
         campaigns.save({"status": "paused"}, c["id"])
     check("pausing the campaign stops its creator", not creators.get(cr["id"])["auto_watch"] and not creators.get(cr["id"])["autopost"])
     check("a creator outside campaigns has no required text", campaigns.caption_extra("someone-else") == "")
+
+# ---- the campaign's badge and ending video
+import shutil, subprocess
+from PIL import Image, ImageDraw
+tmp = Path(tempfile.mkdtemp())
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=3:r=30", "-f", "lavfi", "-i",
+                "sine=d=3", "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(tmp / "clip.mp4")], check=True)
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=1280x720:d=2:r=24", "-c:v", "libx264",
+                "-preset", "ultrafast", str(tmp / "outro.mp4")], check=True)
+im = Image.new("RGBA", (600, 200), (0, 0, 0, 0)); ImageDraw.Draw(im).rectangle((0, 0, 599, 199), fill=(255, 255, 255, 255)); im.save(tmp / "b.png")
+camp = dict(campaigns.DEFAULTS, overlay_url="https://x/b.png", outro_url="https://x/o.mp4", overlay_pos="bottom", overlay_width=50)
+with patch.object(campaigns, "for_creator", return_value=camp), \
+     patch.object(campaigns, "asset", side_effect=lambda u, k: tmp / ("b.png" if k == "overlay" else "outro.mp4")):
+    campaigns.finish_clip({"creator": "x"}, {}, tmp / "clip.mp4")
+dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(tmp / "clip.mp4")],
+                           capture_output=True, text=True).stdout)
+check("the ending video is joined after the clip, even without sound", abs(dur - 5.0) < 0.3, dur)
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "1", "-i", str(tmp / "clip.mp4"), "-frames:v", "1", str(tmp / "f.png")], check=True)
+f = Image.open(tmp / "f.png").convert("RGB")
+check("the badge is on the clip, low and centred", f.getpixel((540, int(1920 * 0.80))) > (200, 200, 200) and f.getpixel((540, 300)) < (40, 40, 40),
+      (f.getpixel((540, int(1920 * 0.80))), f.getpixel((540, 300))))
+check("a Google Drive file link becomes a direct download", "drive.usercontent.google.com/download?id=1WRa2iLdB9JofEZiK0ckR5UKaJSe1x7nn"
+      in campaigns._direct("https://drive.google.com/file/d/1WRa2iLdB9JofEZiK0ckR5UKaJSe1x7nn/view?usp=sharing"))
 sys.exit(1 if fails else 0)

@@ -2418,7 +2418,7 @@ function campCard(c) {
     ${posts}</div>`;
 }
 function campForm(c) {
-  c = c || {platforms: ["youtube", "instagram", "tiktok"], rate_per_1k: 1, min_payout: 0, max_payout: 0, fee_pct: 10, min_len: 15, max_len: 60, min_score: 75, accounts: [], sources: [], marketplace: "Content Rewards", language: "en"};
+  c = c || {platforms: ["youtube", "instagram", "tiktok"], rate_per_1k: 1, min_payout: 0, max_payout: 0, fee_pct: 10, min_len: 15, max_len: 60, min_score: 75, accounts: [], sources: [], marketplace: "Content Rewards", language: "en", overlay_pos: "bottom", overlay_width: 45};
   const accs = S.accounts || [];
   return `<div class="appsetup" style="margin:12px 0"><h3 style="margin:0 0 8px">${c.id ? "Edit campaign" : "Add a campaign"}</h3>
     <p class="sub">Join it on the marketplace first, with the same social accounts you connected here. Copy its rules from the campaign page.</p>
@@ -2437,6 +2437,10 @@ function campForm(c) {
       <label class="f">Post clips scoring at least<input data-c="min_score" type="number" min="0" max="100" value="${c.min_score}"></label>
       <label class="f">Title language<select data-c="language">${opts({en: "English", hinglish: "Hinglish"}, c.language || "en")}</select></label>
       <label class="f span">Sources, one link per line<textarea data-c="sources" rows="3" placeholder="https://www.twitch.tv/kaicenat&#10;https://www.youtube.com/watch?v=…">${esc((c.sources || []).join("\n"))}</textarea><small class="sub" style="font-weight:400">Channels are recorded when they go live; video links (the campaign's permitted videos) are clipped once each.</small></label>
+      <label class="f span">Overlay to keep on screen (link)<input data-c="overlay_url" value="${esc(c.overlay_url || "")}" placeholder="A PNG link or Google Drive file link: the campaign's watermark or badge"><small class="sub" style="font-weight:400">Shown over the whole clip. Leave empty if the campaign has none.</small></label>
+      <label class="f">Overlay position<select data-c="overlay_pos">${opts({top: "Top", middle: "Middle", bottom: "Bottom"}, c.overlay_pos || "bottom")}</select></label>
+      <label class="f">Overlay width (% of the video)<input data-c="overlay_width" type="number" min="10" max="100" value="${c.overlay_width || 45}"></label>
+      <label class="f span">Ending video (link)<input data-c="outro_url" value="${esc(c.outro_url || "")}" placeholder="A video the campaign wants at the end of every clip, if any"></label>
       <label class="f span">Required in every caption<textarea data-c="required_text" rows="2" placeholder="e.g. #ad @creator or the disclosure the brief asks for">${esc(c.required_text || "")}</textarea></label>
     </div>
     <p class="sub" style="margin:8px 0 4px">Platforms the campaign pays for:</p><div class="row">${Object.entries(PF).map(([k, n]) => `<label class="ck"><input type="checkbox" data-cpf value="${k}" ${c.platforms.includes(k) ? "checked" : ""}>${n}</label>`).join("")}</div>
