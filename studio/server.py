@@ -1550,6 +1550,23 @@ def youtube_check(request: Request):
     return media.youtube_check()
 
 
+@app.put("/api/admin/youtube-cookies")
+def youtube_cookies_put(request: Request, body: dict = Body(...)):
+    _admin(request)
+    try:
+        n = media.save_cookies(str(body.get("text") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return dict(media.youtube_check(), saved=n)
+
+
+@app.delete("/api/admin/youtube-cookies")
+def youtube_cookies_delete(request: Request):
+    _admin(request)
+    media.remove_cookies()
+    return {"ok": True}
+
+
 @app.get("/api/site")
 def site_get(request: Request):
     from . import site as _site

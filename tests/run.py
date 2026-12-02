@@ -65,6 +65,7 @@ def main() -> int:
                 ("posting pace, blocked accounts, duplicates, insights and freeing space", ["tests/test_upkeep.py"]),
                 ("finding streams, phone approval, weekly video, title tests, earnings", ["tests/test_growth.py"]),
                 ("paid campaigns: setup, captions, the 30-minute submit window, payouts", ["tests/test_campaigns.py"]),
+                ("YouTube cookies uploaded in Settings", ["tests/test_ytcookies.py"]),
                 ("Instagram through Meta's Unified login", ["tests/test_ig_unified.py"]),
                 ("answers that are not quite right", ["tests/test_answer.py"]),
                 ("knowing which game a stream is", ["tests/test_games.py"]),

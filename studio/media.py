@@ -104,9 +104,52 @@ def youtube_opts(url: str) -> dict:
         o["proxy"] = config.YT_PROXY
     if config.YT_POT_URL:
         o["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [config.YT_POT_URL]}}
-    if config.YT_COOKIES and Path(config.YT_COOKIES).is_file():
-        o["cookiefile"] = config.YT_COOKIES
+    cookies = cookie_file()
+    if cookies:
+        o["cookiefile"] = str(cookies)
     return o
+
+
+COOKIES_SAVED = config.DATA_DIR / "secrets" / "youtube-cookies.txt"
+
+
+def cookie_file():
+    """YouTube cookies from a signed-in account: set on the server (HOOKREEL_YT_COOKIES) or uploaded in Settings."""
+    for p in (config.YT_COOKIES, COOKIES_SAVED):
+        if p and Path(p).is_file() and Path(p).stat().st_size > 0:
+            return Path(p)
+    return None
+
+
+def save_cookies(text: str):
+    """Keep an uploaded cookies.txt (Netscape format, as browser extensions export it), readable only by HookReel."""
+    import os
+    text = (text or "").replace("\r\n", "\n").strip()
+    if len(text) > 1_000_000:
+        raise ValueError("That file is too big for a cookies file.")
+    lines = [l for l in text.splitlines() if l and not l.startswith("#")]
+    yt = [l for l in lines if ".youtube.com" in l.split("\t")[0]]
+    if not yt or any(len(l.split("\t")) < 7 for l in yt):
+        raise ValueError("That isn't a cookies.txt file with YouTube cookies. Export it from youtube.com while signed in "
+                         "(Netscape format), then paste or upload the whole file.")
+    if not any(l.split("\t")[5] in ("SID", "__Secure-1PSID", "__Secure-3PSID", "LOGIN_INFO") for l in yt):
+        raise ValueError("These cookies aren't from a signed-in YouTube account. Sign in on youtube.com first, then export.")
+    COOKIES_SAVED.parent.mkdir(parents=True, exist_ok=True)
+    tmp = COOKIES_SAVED.with_suffix(".tmp")
+    tmp.write_text("# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(COOKIES_SAVED)
+    clear_pause()
+    return len(yt)
+
+
+def remove_cookies():
+    COOKIES_SAVED.unlink(missing_ok=True)
+
+
+def clear_pause():
+    global _yt_refused_until
+    _yt_refused_until = 0.0
 
 
 def _ydl(opts, url: str = ""):
@@ -354,7 +397,7 @@ def youtube_check(url: str = "https://www.youtube.com/watch?v=jNQXAC9IVRw") -> d
     import httpx
     import yt_dlp
     out = {"yt_dlp": yt_dlp.version.__version__, "proxy": config.YT_PROXY or "", "pot": config.YT_POT_URL or "",
-           "cookies": bool(config.YT_COOKIES and Path(config.YT_COOKIES).is_file()), "paused": youtube_paused()}
+           "cookies": bool(cookie_file()), "paused": youtube_paused()}
     if config.YT_PROXY:
         try:
             t = httpx.get("https://www.cloudflare.com/cdn-cgi/trace", proxy=config.YT_PROXY, timeout=15).text
@@ -371,6 +414,7 @@ def youtube_check(url: str = "https://www.youtube.com/watch?v=jNQXAC9IVRw") -> d
         with _ydl_for(url, {"skip_download": True}) as ydl:
             i = ydl.extract_info(url, download=False)
         out["lookup"] = {"ok": True, "title": i.get("title"), "formats": len(i.get("formats") or [])}
+        clear_pause()                       # YouTube answers again: let waiting links through now
     except Exception as e:  # noqa: BLE001
         out["lookup"] = {"ok": False, "error": str(e)[-500:]}
     return out

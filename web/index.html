@@ -2176,9 +2176,18 @@ async function drawSettings() {
         <section class="set-sec"><h2>Old recordings</h2><p class="help">The full video or stream a clip was cut from takes far more room than the clips. HookReel deletes those recordings by itself once they are this old and nothing is waiting to post from them. The clips stay. A clip from a link can still be re-trimmed later (the part is fetched again); one from a finished live stream or an upload can't.</p>
           <div class="fields"><label class="f">Keep recordings for (days)<input data-s="keep_source_days" type="number" min="1" max="365" value="${s.keep_source_days}"></label></div>
           <div class="row"><button class="btn primary" data-act="ssave">Save</button><button class="btn" data-act="stortidy">${ic("trash")}Free space now</button></div></section>
+        <section class="set-sec"><h2>YouTube downloads</h2><p class="help">YouTube sometimes treats servers as bots ("Sign in to confirm you're not a bot") and refuses to hand over videos. Cookies from a signed-in YouTube account fix that. Use a <b>spare Google account</b>, not your main one: YouTube can flag accounts used this way.</p>
+          <div id="ytcheck" class="ai-state"><span class="sub">Checking YouTube…</span></div>
+          <details style="margin-top:10px"><summary class="lnk" style="cursor:pointer">How to get the cookies (2 minutes)</summary><ol class="help" style="margin:8px 0 0 18px">
+            <li>Install the browser extension <b>Get cookies.txt LOCALLY</b> (Chrome or Firefox).</li>
+            <li>Open a <b>private/incognito window</b>, allow the extension there, and sign in to youtube.com with the spare account.</li>
+            <li>On youtube.com, open the extension and press <b>Export</b> (Netscape format). Close the private window straight after, without signing out.</li>
+            <li>Upload the file or paste its text below.</li></ol></details>
+          <div class="fields" style="margin-top:10px"><label class="f span">cookies.txt<input id="ytck_file" type="file" accept=".txt,text/plain"><textarea id="ytck_text" rows="3" placeholder="…or paste the whole file here" spellcheck="false" style="margin-top:6px"></textarea></label></div>
+          <div class="row"><button class="btn primary" data-act="ytcksave">Save and test</button><button class="btn" data-act="ytcheck">Test YouTube now</button><button class="btn ghost" data-act="ytckdel">Remove cookies</button></div></section>
         <section class="set-sec"><h2>Contact email</h2><p class="help">Shown on the <a class="lnk" href="/privacy" target="_blank">privacy policy</a> and <a class="lnk" href="/terms" target="_blank">terms</a> as the place to reach you. Google's YouTube API review needs one.</p>
           <div class="fields"><label class="f">Email<input id="site_email" type="email" value="${esc(site.contact_email || "")}" placeholder="you@example.com"></label></div>
-          <div class="row"><button class="btn primary" data-act="sitesave">Save</button></div></section>
+          <div class="row"><button class="btn primary" data-act="sitesave">Save</button></div></section>${(setTimeout(ytCheck, 50), "")}
         <section class="set-sec"><h2>Backups</h2>${s.backup && s.backup.at
             ? `<p class="help">Every night the server saves a copy of the database and of HookReel's settings, accounts, creators and post history (not the videos), and keeps the last 7 nights in <code>/opt/hookreel/backups</code> on the server.</p>
                <div class="ai-state">${s.backup.state === "done" ? `<span class="pill ok">${ic("check")}Last backup ${esc(when(s.backup.at))}</span>` : `<span class="pill bad">Last backup failed ${esc(when(s.backup.at))}</span>`}<span class="sub">${esc(s.backup.kept || 0)} kept, ${esc(s.backup.size || "")} in all</span></div>`
@@ -2306,6 +2315,14 @@ function pausedWhy(e) {
   if (/expired|invalid_grant|revoked|190|401/.test(low)) return "its sign-in ran out or was taken back. Disconnect it and connect it again.";
   return "the platform refused its posts. Check the account, then press Resume posting.";
 }
+function showYt(r) {
+  const box = $("#ytcheck"); if (!box) return;
+  const ok = r.lookup?.ok;
+  box.innerHTML = `${ok ? `<span class="pill ok">${ic("check")}YouTube works</span>` : `<span class="pill bad">YouTube refuses this server</span>`}
+    <span class="sub">${r.cookies ? "Signed-in cookies saved" : "No cookies"} · relay ${r.relay?.warp === "on" ? "on" : r.proxy ? "off" : "not used"} · yt-dlp ${esc(r.yt_dlp)}</span>
+    ${ok ? "" : `<p class="warnline" style="margin-top:6px">${esc((r.lookup?.error || "").replace(/^ERROR: \[youtube\] [\w-]+: /, "").split(". ")[0])}.${r.cookies ? " The cookies may have expired or the account was signed out: export them again." : " Add cookies below to fix it."}</p>`}`;
+}
+async function ytCheck() { const box = $("#ytcheck"); if (!box) return; box.innerHTML = `<span class="sub">Checking YouTube…</span>`; try { showYt(await api("/api/admin/youtube-check")); } catch (e) { box.innerHTML = `<span class="sub">${esc(e.message)}</span>`; } }
 async function drawInsights(box) {
   if (!box) return;
   let i; try { i = await api("/api/insights"); } catch (e) { box.innerHTML = `<p class="help">${esc(e.message)}</p>`; return; }
@@ -2775,6 +2792,16 @@ document.addEventListener("click", async e => {
     if (a === "twsave") { await send("/api/apps", {platform: "twitch", client_id: $("#tw_id").value, client_secret: $("#tw_secret").value}, "PUT"); toast("Twitch app saved.", "ok"); return drawSettings(); }
     if (a === "accresume") { await api(`/api/accounts/${d.id}/resume`, {method:"POST"}); toast("Posting resumed. Waiting clips go out one by one.", "ok"); await tick(); return drawSettings(); }
     if (a === "settz") { e.preventDefault(); const i = $('[data-s="timezone"]'); if (i) i.value = d.z; return; }
+    if (a === "ytcheck") return ytCheck();
+    if (a === "ytcksave") {
+      const f = $("#ytck_file").files[0]; const text = f ? await f.text() : $("#ytck_text").value;
+      if (!text.trim()) return toast("Choose the cookies.txt file or paste its text.", "bad");
+      $("#ytcheck").innerHTML = `<span class="sub">Saving and testing…</span>`;
+      try { const r = await send("/api/admin/youtube-cookies", {text}, "PUT"); $("#ytck_file").value = ""; $("#ytck_text").value = ""; showYt(r); toast(r.lookup?.ok ? "YouTube works again." : "Saved, but YouTube still refuses. See the note.", r.lookup?.ok ? "ok" : "bad"); }
+      catch (err) { toast(err.message, "bad"); ytCheck(); }
+      return;
+    }
+    if (a === "ytckdel") { await api("/api/admin/youtube-cookies", {method: "DELETE"}); toast("Cookies removed.", "ok"); return ytCheck(); }
     if (a === "sitesave") { await send("/api/site", {contact_email: $("#site_email").value}, "PUT"); toast("Saved. The legal pages show it now.", "ok"); return; }
     if (a === "stortidy") {
       if (!await ask("Free space now?", "Deletes the recordings of videos and streams older than a day that have nothing waiting to post. The clips stay.", "Free space")) return;
