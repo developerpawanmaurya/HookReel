@@ -346,3 +346,31 @@ def loudness_per_second(audio: np.ndarray) -> np.ndarray:
     x = audio[: n * 16000].reshape(n, 16000).astype(np.float32) / 32768.0
     rms = np.sqrt((x ** 2).mean(axis=1) + 1e-10)
     return (20 * np.log10(rms)).astype(np.float32)
+
+
+def youtube_check(url: str = "https://www.youtube.com/watch?v=jNQXAC9IVRw") -> dict:
+    """For the owner: why YouTube is (or isn't) refusing this server. Checks the relay, the token helper, the
+    yt-dlp version and one real lookup, and returns YouTube's own words."""
+    import httpx
+    import yt_dlp
+    out = {"yt_dlp": yt_dlp.version.__version__, "proxy": config.YT_PROXY or "", "pot": config.YT_POT_URL or "",
+           "cookies": bool(config.YT_COOKIES and Path(config.YT_COOKIES).is_file()), "paused": youtube_paused()}
+    if config.YT_PROXY:
+        try:
+            t = httpx.get("https://www.cloudflare.com/cdn-cgi/trace", proxy=config.YT_PROXY, timeout=15).text
+            kv = dict(line.split("=", 1) for line in t.splitlines() if "=" in line)
+            out["relay"] = {"ip": kv.get("ip"), "warp": kv.get("warp"), "loc": kv.get("loc")}
+        except Exception as e:  # noqa: BLE001
+            out["relay"] = {"error": str(e)[:200]}
+    if config.YT_POT_URL:
+        try:
+            out["pot_ping"] = httpx.get(config.YT_POT_URL.rstrip("/") + "/ping", timeout=10).text[:200]
+        except Exception as e:  # noqa: BLE001
+            out["pot_ping"] = "error: " + str(e)[:200]
+    try:
+        with _ydl_for(url, {"skip_download": True}) as ydl:
+            i = ydl.extract_info(url, download=False)
+        out["lookup"] = {"ok": True, "title": i.get("title"), "formats": len(i.get("formats") or [])}
+    except Exception as e:  # noqa: BLE001
+        out["lookup"] = {"ok": False, "error": str(e)[-500:]}
+    return out

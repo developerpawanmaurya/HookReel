@@ -1544,6 +1544,12 @@ def storage_get(request: Request):
                 keep_source_days=accounts.settings()["keep_source_days"])
 
 
+@app.get("/api/admin/youtube-check")
+def youtube_check(request: Request):
+    _admin(request)
+    return media.youtube_check()
+
+
 @app.get("/api/site")
 def site_get(request: Request):
     from . import site as _site
